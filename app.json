@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "Tila",
+    "slug": "tila-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "myapp",
+    "userInterfaceStyle": "automatic",
+    "permissions": [
+      "camera",
+      "mediaLibrary"
+    ],
+    "splash": {
+      "image": "./assets/images/splash.png",
+      "resizeMode": "cover",
+      "backgroundColor": "#A82AE3"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.tbiruh.tila",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Tila needs access to your gallery so you can upload evidence for incident reports.",
+        "NSCameraUsageDescription": "Tila needs access to your camera so you can take photos for incident reports."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/splash.png",
+        "backgroundColor": "#ffffff"
+      },
+      "package": "com.tbiruh.tila",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "The app needs to access your photos to let you upload evidence for your report.",
+          "cameraPermission": "The app needs to access your camera to take photos of evidence."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "origin": false
+      },
+      "eas": {
+        "projectId": "5b21784b-14d5-4303-816b-8f5562a2c22f"
+      }
+    },
+    "owner": "tbiruh"
+  }
+}
