@@ -582,6 +582,8 @@ const styles = StyleSheet.create({
     color: THEME.textDark,
     fontSize: 16,
     height: "100%",
+    borderColor: THEME.primary,
+    borderWidth: 1,
   },
   eyeIcon: {
     padding: 8,

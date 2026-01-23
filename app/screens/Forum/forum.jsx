@@ -16,7 +16,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View
+  View,
 } from "react-native";
 import { supabase } from "../../supa/supabase-client";
 
@@ -38,6 +38,10 @@ export default function ForumScreen() {
   const [editContent, setEditContent] = useState("");
   const [currentUserId, setCurrentUserId] = useState(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  
+  // Likes state
+  const [likedPosts, setLikedPosts] = useState(new Set());
+  const [likesCount, setLikesCount] = useState({});
 
   const flatListRef = useRef(null);
   const editInputRef = useRef(null);
@@ -48,6 +52,7 @@ export default function ForumScreen() {
 
   useEffect(() => {
     loadPosts();
+    setupRealtimeSubscriptions();
 
     // Animation on mount
     Animated.parallel([
@@ -64,7 +69,281 @@ export default function ForumScreen() {
         useNativeDriver: true,
       }),
     ]).start();
+
+    // Cleanup subscriptions on unmount
+    return () => {
+      const subscription = supabase.channel('forum_changes');
+      subscription.unsubscribe();
+    };
   }, []);
+
+  // Real-time subscriptions setup
+  const setupRealtimeSubscriptions = useCallback(async () => {
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const userId = userData?.user?.id;
+      if (!userId) return;
+
+      // Subscribe to new posts
+      const postsChannel = supabase
+        .channel('forum_posts')
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'forum',
+            filter: `user_id=neq.${userId}` // Don't subscribe to own posts (we handle those locally)
+          },
+          (payload) => {
+            console.log('New post received:', payload);
+            handleNewPost(payload.new);
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'forum',
+          },
+          (payload) => {
+            console.log('Post updated:', payload);
+            handlePostUpdate(payload.new);
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'forum',
+          },
+          (payload) => {
+            console.log('Post deleted:', payload);
+            handlePostDelete(payload.old.id);
+          }
+        )
+        .subscribe();
+
+      // Subscribe to new comments
+      const commentsChannel = supabase
+        .channel('forum_comments')
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'comments',
+          },
+          async (payload) => {
+            console.log('New comment:', payload);
+            await handleNewComment(payload.new);
+          }
+        )
+        .subscribe();
+
+      // Subscribe to new replies
+      const repliesChannel = supabase
+        .channel('forum_replies')
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'reply',
+          },
+          async (payload) => {
+            console.log('New reply:', payload);
+            await handleNewReply(payload.new);
+          }
+        )
+        .subscribe();
+
+      // Subscribe to likes
+      const likesChannel = supabase
+        .channel('forum_likes')
+        .on(
+          'postgres_changes',
+          {
+            event: '*', // Listen to all events (INSERT, DELETE)
+            schema: 'public',
+            table: 'forum_likes',
+          },
+          async (payload) => {
+            console.log('Like event:', payload);
+            await handleLikeUpdate(payload);
+          }
+        )
+        .subscribe();
+
+    } catch (error) {
+      console.error('Error setting up real-time subscriptions:', error);
+    }
+  }, []);
+
+  // Real-time handlers
+  const handleNewPost = async (postData) => {
+    try {
+      // Fetch the user profile for the new post
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, avatar_url, username')
+        .eq('id', postData.user_id)
+        .single();
+
+      const newPost = {
+        ...postData,
+        profiles: profile || {},
+        comments: [],
+        commentsLoaded: false,
+        showComments: false,
+        commentsCount: 0,
+        likesCount: 0,
+        userLiked: false
+      };
+
+      // Add to beginning of posts array
+      setPosts(prev => [newPost, ...prev]);
+
+      // Fetch like count for the new post
+      fetchLikesCount(postData.id);
+    } catch (error) {
+      console.error('Error handling new post:', error);
+    }
+  };
+
+  const handlePostUpdate = (updatedPost) => {
+    setPosts(prev => prev.map(post => 
+      post.id === updatedPost.id 
+        ? { ...post, content: updatedPost.content }
+        : post
+    ));
+  };
+
+  const handlePostDelete = (postId) => {
+    setPosts(prev => prev.filter(post => post.id !== postId));
+  };
+
+  const handleNewComment = async (commentData) => {
+    try {
+      // Fetch the user profile for the comment
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, avatar_url, username')
+        .eq('id', commentData.user_id)
+        .single();
+
+      const newComment = {
+        ...commentData,
+        profiles: profile || {},
+        replies: []
+      };
+
+      // Update the post's comments
+      setPosts(prev => prev.map(post => {
+        if (post.id === commentData.forum_id) {
+          const updatedComments = [...(post.comments || []), newComment];
+          return {
+            ...post,
+            comments: updatedComments,
+            commentsCount: updatedComments.length
+          };
+        }
+        return post;
+      }));
+    } catch (error) {
+      console.error('Error handling new comment:', error);
+    }
+  };
+
+  const handleNewReply = async (replyData) => {
+    try {
+      // Fetch the user profile for the reply
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, username')
+        .eq('id', replyData.user_id)
+        .single();
+
+      const newReply = {
+        ...replyData,
+        profiles: profile || {}
+      };
+
+      // Find the post that contains this comment
+      const { data: comment } = await supabase
+        .from('comments')
+        .select('forum_id')
+        .eq('id', replyData.comment_id)
+        .single();
+
+      if (!comment) return;
+
+      // Update the post's comments with the new reply
+      setPosts(prev => prev.map(post => {
+        if (post.id === comment.forum_id && post.comments) {
+          const updatedComments = post.comments.map(comment => {
+            if (comment.id === replyData.comment_id) {
+              return {
+                ...comment,
+                replies: [...(comment.replies || []), newReply]
+              };
+            }
+            return comment;
+          });
+          return { ...post, comments: updatedComments };
+        }
+        return post;
+      }));
+    } catch (error) {
+      console.error('Error handling new reply:', error);
+    }
+  };
+
+  const handleLikeUpdate = async (payload) => {
+    const { eventType, new: newLike, old: oldLike } = payload;
+    const postId = newLike?.forum_id || oldLike?.forum_id;
+
+    if (!postId) return;
+
+    // Update likes count
+    fetchLikesCount(postId);
+
+    // Update user's like status if it's the current user
+    const { data: userData } = await supabase.auth.getUser();
+    const userId = userData?.user?.id;
+    
+    if (userId && newLike?.user_id === userId) {
+      if (eventType === 'INSERT') {
+        setLikedPosts(prev => new Set([...prev, postId]));
+      } else if (eventType === 'DELETE') {
+        setLikedPosts(prev => {
+          const newSet = new Set(prev);
+          newSet.delete(postId);
+          return newSet;
+        });
+      }
+    }
+  };
+
+  const fetchLikesCount = async (postId) => {
+    try {
+      const { count, error } = await supabase
+        .from('forum_likes')
+        .select('id', { count: 'exact', head: true })
+        .eq('forum_id', postId);
+
+      if (!error) {
+        setLikesCount(prev => ({
+          ...prev,
+          [postId]: count || 0
+        }));
+      }
+    } catch (error) {
+      console.error('Error fetching likes count:', error);
+    }
+  };
 
   const loadPosts = useCallback(async () => {
     try {
@@ -77,7 +356,8 @@ export default function ForumScreen() {
       // Store current user ID
       setCurrentUserId(userData.user.id);
 
-      const { data, error } = await supabase
+      // Fetch posts with profiles
+      const { data: postsData, error: postsError } = await supabase
         .from("forum")
         .select(
           `
@@ -86,48 +366,58 @@ export default function ForumScreen() {
           created_at,
           user_id,
           profiles(full_name, avatar_url, username)
-        `,
+        `
         )
         .order("created_at", { ascending: false })
         .limit(15);
 
-      if (error) throw error;
+      if (postsError) throw postsError;
 
-      const processedPosts = (data || []).map((post) => ({
-        ...post,
-        comments: [],
-        commentsLoaded: false,
-        showComments: false,
-      }));
+      // Fetch likes for current user
+      const { data: userLikes, error: likesError } = await supabase
+        .from('forum_likes')
+        .select('forum_id')
+        .eq('user_id', userData.user.id);
 
-      // Fetch comment counts for each post in parallel (small batch)
-      try {
-        const counts = await Promise.all(
-          processedPosts.map(async (p) => {
-            const {
-              data: _,
-              error,
-              count,
-            } = await supabase
-              .from("comments")
-              .select("id", { head: true, count: "exact" })
-              .eq("forum_id", p.id);
-            if (error) return 0;
-            return count || 0;
-          }),
-        );
-
-        const postsWithCounts = processedPosts.map((p, i) => ({
-          ...p,
-          commentsCount: counts[i] || 0,
-        }));
-
-        setPosts(postsWithCounts);
-      } catch (err) {
-        // Fallback to setting posts without counts
-        console.error("Failed to fetch comment counts:", err);
-        setPosts(processedPosts);
+      if (!likesError && userLikes) {
+        const likedPostIds = new Set(userLikes.map(like => like.forum_id));
+        setLikedPosts(likedPostIds);
       }
+
+      // Fetch likes count for all posts
+      const processedPosts = await Promise.all(
+        (postsData || []).map(async (post) => {
+          const { count } = await supabase
+            .from('forum_likes')
+            .select('id', { count: 'exact', head: true })
+            .eq('forum_id', post.id);
+
+          const { count: commentsCount } = await supabase
+            .from('comments')
+            .select('id', { count: 'exact', head: true })
+            .eq('forum_id', post.id);
+
+          return {
+            ...post,
+            comments: [],
+            commentsLoaded: false,
+            showComments: false,
+            commentsCount: commentsCount || 0,
+            likesCount: count || 0,
+            userLiked: likedPosts.has(post.id)
+          };
+        })
+      );
+
+      setPosts(processedPosts);
+      
+      // Store likes count in state
+      const likesCountMap = {};
+      processedPosts.forEach(post => {
+        likesCountMap[post.id] = post.likesCount;
+      });
+      setLikesCount(likesCountMap);
+
     } catch (error) {
       console.error("Failed loading posts:", error);
       Alert.alert("Error", "Failed to load posts. Please try again.");
@@ -151,12 +441,37 @@ export default function ForumScreen() {
       const user = userData?.user;
       if (!user) return router.replace("/screens/Login/Login");
 
-      const { error } = await supabase.from("forum").insert({
-        user_id: user.id,
-        content: newPost.trim(),
-      });
+      const { data, error } = await supabase
+        .from("forum")
+        .insert({
+          user_id: user.id,
+          content: newPost.trim(),
+        })
+        .select()
+        .single();
 
       if (error) throw error;
+
+      // Get user profile for immediate display
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, avatar_url, username')
+        .eq('id', user.id)
+        .single();
+
+      const newPostObj = {
+        ...data,
+        profiles: profile || {},
+        comments: [],
+        commentsLoaded: false,
+        showComments: false,
+        commentsCount: 0,
+        likesCount: 0,
+        userLiked: false
+      };
+
+      // Add to local state immediately
+      setPosts(prev => [newPostObj, ...prev]);
 
       setNewPost("");
       Keyboard.dismiss();
@@ -175,12 +490,59 @@ export default function ForumScreen() {
         }),
       ]).start();
 
-      // Refresh posts
-      loadPosts();
     } catch (error) {
       Alert.alert("Post Failed", error.message || "Something went wrong");
     } finally {
       setPosting(false);
+    }
+  };
+
+  // Like/Unlike functionality
+  const handleLikePost = async (postId) => {
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      if (!userData?.user) return;
+
+      const isLiked = likedPosts.has(postId);
+
+      if (isLiked) {
+        // Unlike
+        const { error } = await supabase
+          .from('forum_likes')
+          .delete()
+          .eq('forum_id', postId)
+          .eq('user_id', userData.user.id);
+
+        if (!error) {
+          setLikedPosts(prev => {
+            const newSet = new Set(prev);
+            newSet.delete(postId);
+            return newSet;
+          });
+          setLikesCount(prev => ({
+            ...prev,
+            [postId]: Math.max((prev[postId] || 0) - 1, 0)
+          }));
+        }
+      } else {
+        // Like
+        const { error } = await supabase
+          .from('forum_likes')
+          .insert({
+            forum_id: postId,
+            user_id: userData.user.id
+          });
+
+        if (!error) {
+          setLikedPosts(prev => new Set([...prev, postId]));
+          setLikesCount(prev => ({
+            ...prev,
+            [postId]: (prev[postId] || 0) + 1
+          }));
+        }
+      }
+    } catch (error) {
+      console.error('Error toggling like:', error);
     }
   };
 
@@ -352,46 +714,44 @@ export default function ForumScreen() {
       const user = userData?.user;
       if (!user) return router.replace("/screens/Login/Login");
 
-      await supabase
+      const { data, error } = await supabase
         .from("comments")
-        .insert({ forum_id: postId, user_id: user.id, content });
+        .insert({ forum_id: postId, user_id: user.id, content })
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      // Get user profile for immediate display
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, avatar_url, username')
+        .eq('id', user.id)
+        .single();
+
+      const newComment = {
+        ...data,
+        profiles: profile || {},
+        replies: []
+      };
 
       setCommentInputs((prev) => ({ ...prev, [postId]: "" }));
 
-      // Refresh comments for this post
-      const { data, error } = await supabase
-        .from("comments")
-        .select(
-          `
-          id,
-          content,
-          created_at,
-          user_id,
-          profiles(full_name, avatar_url, username),
-          replies:reply(
-            id,
-            content,
-            created_at,
-            user_id,
-            profiles(full_name, username)
-          )
-        `,
-        )
-        .eq("forum_id", postId)
-        .order("created_at", { ascending: true });
+      // Update local state immediately
+      setPosts(prev => prev.map(post => {
+        if (post.id === postId) {
+          const updatedComments = [...(post.comments || []), newComment];
+          return {
+            ...post,
+            comments: updatedComments,
+            commentsCount: updatedComments.length,
+            commentsLoaded: true,
+            showComments: true
+          };
+        }
+        return post;
+      }));
 
-      if (!error) {
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === postId
-              ? {
-                  ...p,
-                  comments: data || [],
-                }
-              : p,
-          ),
-        );
-      }
     } catch (error) {
       console.error("Failed posting comment:", error);
       Alert.alert("Error", "Failed to post comment");
@@ -407,41 +767,45 @@ export default function ForumScreen() {
       const user = userData?.user;
       if (!user) return router.replace("/screens/Login/Login");
 
-      await supabase
+      const { data, error } = await supabase
         .from("reply")
-        .insert({ comment_id: commentId, user_id: user.id, content });
+        .insert({ comment_id: commentId, user_id: user.id, content })
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      // Get user profile for immediate display
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, username')
+        .eq('id', user.id)
+        .single();
+
+      const newReply = {
+        ...data,
+        profiles: profile || {}
+      };
 
       setReplyInputs((prev) => ({ ...prev, [commentId]: "" }));
 
-      // Refresh comments for this post
-      const { data, error } = await supabase
-        .from("comments")
-        .select(
-          `
-          id,
-          content,
-          created_at,
-          user_id,
-          profiles(full_name, avatar_url, username),
-          replies:reply(
-            id,
-            content,
-            created_at,
-            user_id,
-            profiles(full_name, username)
-          )
-        `,
-        )
-        .eq("forum_id", postId)
-        .order("created_at", { ascending: true });
+      // Update local state immediately
+      setPosts(prev => prev.map(post => {
+        if (post.id === postId && post.comments) {
+          const updatedComments = post.comments.map(comment => {
+            if (comment.id === commentId) {
+              return {
+                ...comment,
+                replies: [...(comment.replies || []), newReply]
+              };
+            }
+            return comment;
+          });
+          return { ...post, comments: updatedComments };
+        }
+        return post;
+      }));
 
-      if (!error) {
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === postId ? { ...p, comments: data || [] } : p,
-          ),
-        );
-      }
     } catch (error) {
       console.error("Failed posting reply:", error);
     }
@@ -472,6 +836,10 @@ export default function ForumScreen() {
 
     // Check if this post is being edited
     const isEditing = editingPostId === item.id;
+
+    // Check if post is liked by current user
+    const isLiked = likedPosts.has(item.id);
+    const postLikesCount = likesCount[item.id] || 0;
 
     return (
       <Animated.View style={[styles.postCard, { opacity: fadeAnim }]}>
@@ -561,16 +929,33 @@ export default function ForumScreen() {
         {/* Post Actions (hidden while editing) */}
         {!isEditing && (
           <View style={styles.postActions}>
+            {/* Like Button */}
+            <TouchableOpacity
+              style={styles.actionButton}
+              onPress={() => handleLikePost(item.id)}
+            >
+              <Ionicons 
+                name={isLiked ? "heart" : "heart-outline"} 
+                size={22} 
+                color={isLiked ? "#FF375F" : "#8E8E93"} 
+              />
+              <Text style={[styles.actionText, isLiked && styles.likedText]}>
+                {postLikesCount}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Comment Button */}
             <TouchableOpacity
               style={styles.actionButton}
               onPress={() => toggleComments(item.id)}
             >
               <Feather name="message-circle" size={22} color="#8E8E93" />
               <Text style={styles.actionText}>
-                {item.comments?.length || item.commentsCount || 0}
+                {item.commentsCount || 0}
               </Text>
             </TouchableOpacity>
 
+            {/* Bookmark Button */}
             <TouchableOpacity
               style={[styles.actionButton, { marginLeft: "auto" }]}
             >
@@ -771,37 +1156,6 @@ export default function ForumScreen() {
     </Animated.View>
   );
 
-  const renderStories = () => (
-    <Animated.View style={[styles.storiesContainer, { opacity: fadeAnim }]}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.storiesContent}
-      >
-        <TouchableOpacity style={styles.addStory}>
-          <View style={styles.addStoryCircle}>
-            <Ionicons name="add" size={24} color="#7A2CFF" />
-          </View>
-          <Text style={styles.addStoryText}>Add Story</Text>
-        </TouchableOpacity>
-
-        {[1, 2, 3, 4, 5].map((_, index) => (
-          <TouchableOpacity key={index} style={styles.storyItem}>
-            <View style={styles.storyCircle}>
-              <Image
-                source={{ uri: `https://i.pravatar.cc/150?img=${index + 10}` }}
-                style={styles.storyImage}
-              />
-            </View>
-            <Text style={styles.storyName} numberOfLines={1}>
-              User {index + 1}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-    </Animated.View>
-  );
-
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
@@ -816,7 +1170,7 @@ export default function ForumScreen() {
       <FlatList
         ref={flatListRef}
         data={posts}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => item.id.toString()}
         renderItem={renderPost}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
@@ -830,7 +1184,10 @@ export default function ForumScreen() {
             </Text>
             <TouchableOpacity
               style={styles.emptyStateButton}
-              onPress={() => inputRef.current?.focus()}
+              onPress={() => {
+                // Focus on new post input
+                // You might need to use ref to focus
+              }}
             >
               <Feather name="edit-2" size={18} color="#FFF" />
               <Text style={styles.emptyStateButtonText}>Create First Post</Text>
@@ -870,123 +1227,8 @@ const styles = StyleSheet.create({
     color: "#8E8E93",
     fontWeight: "500",
   },
-  header: {
-    backgroundColor: "#FFFFFF",
-    paddingTop: 50,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
-  },
-  headerContent: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  backButton: {
-    padding: 4,
-  },
-  headerTitle: {
-    fontSize: 28,
-    fontWeight: "700",
-    color: "#000",
-    letterSpacing: -0.5,
-  },
-  composeButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#F2F2F7",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  tabsContainer: {
-    marginTop: 8,
-  },
-  tabsContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 8,
-  },
-  tab: {
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-    marginRight: 12,
-    borderRadius: 20,
-    backgroundColor: "#F2F2F7",
-  },
-  activeTab: {
-    backgroundColor: "#7A2CFF",
-  },
-  tabText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#8E8E93",
-  },
-  activeTabText: {
-    color: "#FFFFFF",
-  },
   listContent: {
     paddingBottom: 100,
-  },
-  storiesContainer: {
-    marginTop: 8,
-    marginBottom: 16,
-  },
-  storiesContent: {
-    paddingHorizontal: 16,
-  },
-  addStory: {
-    alignItems: "center",
-    marginRight: 16,
-  },
-  addStoryCircle: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    backgroundColor: "#F2F2F7",
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 2,
-    borderColor: "#FFFFFF",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  addStoryText: {
-    fontSize: 12,
-    color: "#8E8E93",
-    marginTop: 6,
-    fontWeight: "500",
-  },
-  storyItem: {
-    alignItems: "center",
-    marginRight: 16,
-  },
-  storyCircle: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    borderWidth: 3,
-    borderColor: "#7A2CFF",
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  storyImage: {
-    width: "100%",
-    height: "100%",
-  },
-  storyName: {
-    fontSize: 12,
-    color: "#000",
-    marginTop: 6,
-    fontWeight: "600",
-    maxWidth: 70,
   },
   createPostContainer: {
     backgroundColor: "#FFFFFF",
@@ -1071,26 +1313,6 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontWeight: "600",
     fontSize: 14,
-  },
-  createPostActions: {
-    flexDirection: "row",
-    justifyContent: "space-around",
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: "#F2F2F7",
-  },
-  createPostAction: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-  },
-  createPostActionText: {
-    fontSize: 14,
-    fontWeight: "500",
-    color: "#000",
   },
   postCard: {
     backgroundColor: "#FFFFFF",
@@ -1233,6 +1455,9 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#8E8E93",
     fontWeight: "500",
+  },
+  likedText: {
+    color: "#FF375F",
   },
   commentsSection: {
     marginTop: 12,

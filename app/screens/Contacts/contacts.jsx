@@ -1,13 +1,14 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Audio } from "expo-av";
+import * as Location from "expo-location";
 import { useRouter } from "expo-router";
+import * as SMS from "expo-sms";
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Animated,
   Dimensions,
   FlatList,
-  Keyboard,
   Linking,
   Modal,
   RefreshControl,
@@ -15,7 +16,7 @@ import {
   Text,
   TouchableOpacity,
   TouchableWithoutFeedback,
-  View,
+  View
 } from "react-native";
 import {
   SafeAreaView,
@@ -23,917 +24,517 @@ import {
 } from "react-native-safe-area-context";
 import { supabase } from "../../supa/supabase-client";
 
-const { width, height } = Dimensions.get("window");
+const { width } = Dimensions.get("window");
 
 export default function ContactsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+
   const [contacts, setContacts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionModalVisible, setActionModalVisible] = useState(false);
   const [selectedContact, setSelectedContact] = useState(null);
 
-  // SOS audio state
+  // SOS state
   const [sosPlaying, setSosPlaying] = useState(false);
   const [sosSound, setSosSound] = useState(null);
 
+  // Animations
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const skeletonAnim = useRef(new Animated.Value(0)).current;
-
-  // Refs for subscription
-  const subscriptionRef = useRef(null);
-  const userIdRef = useRef(null);
+  const sosPulse = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
     loadContacts();
-    
-    // Start realtime subscription
     setupRealtimeSubscription();
 
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: 300,
-      useNativeDriver: true,
-    }).start();
-
-    // Skeleton animation
+    // Pulse SOS button
     Animated.loop(
       Animated.sequence([
-        Animated.timing(skeletonAnim, {
-          toValue: 1,
+        Animated.timing(sosPulse, {
+          toValue: 1.1,
           duration: 800,
           useNativeDriver: true,
         }),
-        Animated.timing(skeletonAnim, {
-          toValue: 0,
+        Animated.timing(sosPulse, {
+          toValue: 1,
           duration: 800,
           useNativeDriver: true,
         }),
       ]),
     ).start();
 
-    // Cleanup function
-    return () => {
-      if (subscriptionRef.current) {
-        console.log('Unsubscribing from realtime updates');
-        supabase.removeChannel(subscriptionRef.current);
-      }
-    };
+    // Skeleton shimmer
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(skeletonAnim, {
+          toValue: 1,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(skeletonAnim, {
+          toValue: 0,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+      ]),
+    ).start();
   }, []);
 
-  // Setup realtime subscription
   const setupRealtimeSubscription = async () => {
-    try {
-      // Get current user
-      const { data: userData } = await supabase.auth.getUser();
-      const user = userData?.user;
-      if (!user) return;
+    const { data: userData } = await supabase.auth.getUser();
+    if (!userData?.user) return;
 
-      userIdRef.current = user.id;
-
-      console.log('Setting up realtime subscription for user:', user.id);
-
-      // Create a channel for realtime updates
-      subscriptionRef.current = supabase
-        .channel('emergency_contact_changes')
-        .on(
-          'postgres_changes',
-          {
-            event: '*', // Listen to all events: INSERT, UPDATE, DELETE
-            schema: 'public',
-            table: 'emergency_contact',
-            filter: `user_id=eq.${user.id}`,
-          },
-          (payload) => {
-            console.log('Realtime update received:', payload);
-            handleRealtimeUpdate(payload);
-          }
-        )
-        .subscribe((status) => {
-          console.log('Subscription status:', status);
-          if (status === 'SUBSCRIBED') {
-            console.log('Successfully subscribed to realtime updates');
-          }
-        });
-
-    } catch (error) {
-      console.error('Error setting up realtime subscription:', error);
-    }
+    supabase
+      .channel("emergency_contact_changes")
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "emergency_contact",
+          filter: `user_id=eq.${userData.user.id}`,
+        },
+        (payload) => {
+          if (payload.eventType === "INSERT")
+            setContacts((prev) => [payload.new, ...prev]);
+          if (payload.eventType === "UPDATE")
+            setContacts((prev) =>
+              prev.map((c) => (c.id === payload.new.id ? payload.new : c)),
+            );
+          if (payload.eventType === "DELETE")
+            setContacts((prev) => prev.filter((c) => c.id !== payload.old.id));
+        },
+      )
+      .subscribe();
   };
-
-  // Handle realtime updates
-  const handleRealtimeUpdate = (payload) => {
-    console.log('Processing realtime update:', payload.eventType);
-    
-    switch (payload.eventType) {
-      case 'INSERT':
-        // Add new contact to the beginning of the list
-        setContacts(prev => [payload.new, ...prev]);
-        break;
-      
-      case 'UPDATE':
-        // Update existing contact
-        setContacts(prev => 
-          prev.map(contact => 
-            contact.id === payload.new.id ? payload.new : contact
-          )
-        );
-        break;
-      
-      case 'DELETE':
-        // Remove deleted contact
-        setContacts(prev => 
-          prev.filter(contact => contact.id !== payload.old.id)
-        );
-        break;
-      
-      default:
-        console.log('Unknown event type:', payload.eventType);
-    }
-  };
-
-  const handleAddContact = () => {
-    router.push("/screens/Contacts/AddEditContactScreen");
-  };
-
-  const handleEditContact = (contact) => {
-    router.push({
-      pathname: "/screens/Contacts/AddEditContactScreen",
-      params: { contact: JSON.stringify(contact) },
-    });
-  };
-
-  const openActionModal = (contact) => {
-    setSelectedContact(contact);
-    setActionModalVisible(true);
-  };
-
-  const closeActionModal = () => {
-    setActionModalVisible(false);
-    setSelectedContact(null);
-  };
-
-  // Play SOS audio
-  const playSos = async () => {
-    try {
-      setSosPlaying(true);
-      const { sound } = await Audio.Sound.createAsync(
-        require("../../../assets/audio/emergency-alarm-69780.mp3"),
-        { shouldPlay: true, isLooping: true },
-      );
-      setSosSound(sound);
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status && status.didJustFinish && !status.isLooping) {
-          setSosPlaying(false);
-        }
-      });
-    } catch (e) {
-      console.warn("Failed to play SOS audio", e);
-      setSosPlaying(false);
-      Alert.alert(
-        "SOS Audio",
-        "SOS audio file not found or failed to play. Please add assets/audio/sos.mp3",
-      );
-    }
-  };
-
-  const stopSos = async () => {
-    try {
-      if (sosSound) {
-        await sosSound.stopAsync();
-        await sosSound.unloadAsync();
-        setSosSound(null);
-      }
-    } catch (e) {
-      console.warn("Failed to stop SOS sound", e);
-    }
-    setSosPlaying(false);
-  };
-
-  // cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (sosSound) {
-        sosSound.unloadAsync().catch(() => {});
-      }
-    };
-  }, [sosSound]);
 
   const loadContacts = async () => {
     try {
       const { data: userData } = await supabase.auth.getUser();
-      const user = userData?.user;
-      if (!user) {
+      if (!userData?.user) {
         router.replace("/screens/Login/Login");
         return;
       }
 
-      // Store user ID for subscription
-      userIdRef.current = user.id;
-
       const { data, error } = await supabase
         .from("emergency_contact")
-        .select("id, nickname, phone_number, created_at")
-        .eq("user_id", user.id)
+        .select("*")
+        .eq("user_id", userData.user.id)
         .order("created_at", { ascending: false });
 
       if (error) throw error;
       setContacts(data || []);
     } catch (e) {
-      console.warn("Failed to load contacts", e.message || e);
-      Alert.alert("Error", "Failed to load contacts");
+      Alert.alert("Error", "Failed to sync contacts");
     } finally {
       setLoading(false);
       setRefreshing(false);
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 500,
+        useNativeDriver: true,
+      }).start();
     }
   };
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    loadContacts();
+  const handleSOS = async () => {
+    setSosPlaying(true);
+    try {
+      const { sound } = await Audio.Sound.createAsync(
+        require("../../../assets/audio/emergency-alarm-69780.mp3"),
+        { shouldPlay: true, isLooping: true },
+      );
+      setSosSound(sound);
+
+      // Trigger SMS
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === "granted") {
+        let loc = await Location.getCurrentPositionAsync({});
+        const msg = `SOS! I need help. My location: http://maps.google.com/?q=${loc.coords.latitude},${loc.coords.longitude}`;
+        const recipients = contacts.map((c) => c.phone_number);
+        if (recipients.length > 0) await SMS.sendSMSAsync(recipients, msg);
+      }
+    } catch (e) {
+      console.log("SOS Error:", e);
+    }
   };
 
-  const handleDeleteContact = async () => {
-    if (!selectedContact) return;
-
-    Alert.alert(
-      "Delete Contact",
-      `Are you sure you want to delete ${selectedContact.nickname}?`,
-      [
-        { text: "Cancel", style: "cancel", onPress: closeActionModal },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              const { data: userData } = await supabase.auth.getUser();
-              const user = userData?.user;
-              if (!user) {
-                router.replace("/screens/Login/Login");
-                return;
-              }
-
-              const { error } = await supabase
-                .from("emergency_contact")
-                .delete()
-                .eq("id", selectedContact.id)
-                .eq("user_id", user.id);
-
-              if (error) throw error;
-
-              Alert.alert("Success", "Contact deleted successfully!");
-              closeActionModal();
-              // Note: The realtime subscription will automatically update the list
-            } catch (error) {
-              console.error("Error deleting contact:", error);
-              Alert.alert(
-                "Error",
-                "Failed to delete contact. Please try again.",
-              );
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  const confirmCall = (number, nickname) => {
-    Alert.alert(
-      `Call ${nickname || "contact"}`,
-      `Do you want to call ${number}?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Call",
-          onPress: () => Linking.openURL(`tel:${number}`).catch(console.warn),
-        },
-      ],
-    );
+  const stopSos = async () => {
+    if (sosSound) {
+      await sosSound.stopAsync();
+      await sosSound.unloadAsync();
+    }
+    setSosPlaying(false);
   };
 
   const renderContact = ({ item, index }) => {
-    const initials = (item.nickname || "")
+    const initials = item.nickname
       .split(" ")
       .map((s) => s[0])
       .slice(0, 2)
       .join("")
       .toUpperCase();
 
-    const colors = ["#7A2CFF", "#4ECDC4", "#45B7D1", "#96CEB4", "#FFEAA7"];
-    const avatarColor = colors[index % colors.length];
-
     return (
       <Animated.View style={[styles.card, { opacity: fadeAnim }]}>
         <View style={styles.contactRow}>
-          <View style={[styles.avatar, { backgroundColor: avatarColor }]}>
-            <Text style={styles.avatarText}>{initials || "?"}</Text>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{initials}</Text>
           </View>
 
-          <TouchableOpacity
-            style={styles.contactInfo}
-            onPress={() => confirmCall(item.phone_number, item.nickname)}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.name}>
-              {item.nickname || "Unnamed Contact"}
-            </Text>
+          <View style={styles.contactInfo}>
+            <Text style={styles.name}>{item.nickname}</Text>
             <Text style={styles.phone}>{item.phone_number}</Text>
-          </TouchableOpacity>
+          </View>
 
-          <TouchableOpacity
-            style={styles.moreButton}
-            onPress={() => openActionModal(item)}
-          >
-            <Ionicons name="ellipsis-vertical" size={20} color="#8E8E93" />
-          </TouchableOpacity>
+          <View style={styles.cardActions}>
+            <TouchableOpacity
+              style={styles.iconButton}
+              onPress={() => Linking.openURL(`tel:${item.phone_number}`)}
+            >
+              <Ionicons name="call" size={20} color="#7A2CFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.iconButton}
+              onPress={() => {
+                setSelectedContact(item);
+                setActionModalVisible(true);
+              }}
+            >
+              <Ionicons name="ellipsis-horizontal" size={20} color="#8E8E93" />
+            </TouchableOpacity>
+          </View>
         </View>
       </Animated.View>
     );
   };
 
-  const renderSkeleton = () => {
-    const opacity = skeletonAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: [0.3, 0.7],
-    });
-
-    return (
-      <View style={styles.skeletonContainer}>
-        <View style={styles.skeletonHeader}>
-          <View style={styles.skeletonTitle} />
-        </View>
-
-        {[1, 2, 3].map((_, index) => (
-          <Animated.View key={index} style={[styles.skeletonCard, { opacity }]}>
-            <View style={styles.skeletonRow}>
-              <View style={styles.skeletonAvatar} />
-              <View style={styles.skeletonInfo}>
-                <View style={styles.skeletonLine} />
-                <View style={styles.skeletonLineShort} />
-              </View>
-              <View style={styles.skeletonButton} />
-            </View>
-          </Animated.View>
-        ))}
-      </View>
-    );
-  };
-
-  const ActionModal = () => (
-    <Modal
-      animationType="fade"
-      transparent={true}
-      visible={actionModalVisible}
-      onRequestClose={closeActionModal}
-    >
-      <View style={styles.actionModalOverlay}>
-        {/* Background overlay that closes modal when tapped */}
-        <TouchableWithoutFeedback onPress={closeActionModal}>
-          <View style={styles.modalBackground} />
-        </TouchableWithoutFeedback>
-
-        <SafeAreaView style={styles.actionModalContainer}>
-          <View
-            style={[
-              styles.actionModalContent,
-              { paddingBottom: insets.bottom + 34 },
-            ]}
-            onStartShouldSetResponder={() => true}
-          >
-            <View style={styles.actionModalHeader}>
-              <Text style={styles.actionModalTitle}>
-                {selectedContact?.nickname}
-              </Text>
-              <Text style={styles.actionModalSubtitle}>
-                {selectedContact?.phone_number}
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={styles.actionOption}
-              onPress={() => {
-                closeActionModal();
-                if (selectedContact) {
-                  confirmCall(
-                    selectedContact.phone_number,
-                    selectedContact.nickname,
-                  );
-                }
-              }}
-            >
-              <View
-                style={[styles.actionIcon, { backgroundColor: "#34C75920" }]}
-              >
-                <Ionicons name="call" size={24} color="#7A2CFF" />
-              </View>
-              <View style={styles.actionTextContainer}>
-                <Text style={styles.actionTitle}>Call Contact</Text>
-                <Text style={styles.actionSubtitle}>Make a phone call</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color="#C7C7CC" />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.actionOption}
-              onPress={() => {
-                if (selectedContact) {
-                  handleEditContact(selectedContact);
-                  closeActionModal();
-                }
-              }}
-            >
-              <View
-                style={[styles.actionIcon, { backgroundColor: "#007AFF20" }]}
-              >
-                <Ionicons name="create" size={24} color="#7A2CFF" />
-              </View>
-              <View style={styles.actionTextContainer}>
-                <Text style={styles.actionTitle}>Edit Contact</Text>
-                <Text style={styles.actionSubtitle}>Change name or number</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color="#C7C7CC" />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.actionOption, styles.deleteOption]}
-              onPress={handleDeleteContact}
-            >
-              <View
-                style={[styles.actionIcon, { backgroundColor: "#FF3B3020" }]}
-              >
-                <Ionicons name="trash" size={24} color="#FF3B30" />
-              </View>
-              <View style={styles.actionTextContainer}>
-                <Text style={[styles.actionTitle, styles.deleteText]}>
-                  Delete Contact
-                </Text>
-                <Text style={[styles.actionSubtitle, styles.deleteSubtitle]}>
-                  Remove from emergency contacts
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color="#C7C7CC" />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.cancelActionButton}
-              onPress={closeActionModal}
-            >
-              <Text style={styles.cancelActionButtonText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-        </SafeAreaView>
-      </View>
-    </Modal>
-  );
-
+  // --- SKELETON COMPONENT ---
   if (loading) {
     return (
-      <SafeAreaView style={[styles.container, { paddingTop: insets.top }]}>
+      <SafeAreaView style={styles.container}>
         <View style={styles.header}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <TouchableOpacity
-              style={styles.addButton}
-              onPress={handleAddContact}
-              disabled={true}
-            >
-              <Ionicons name="add" size={24} color="#E5E5EA" />
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.sosButton} onPress={playSos}>
-              <Text style={styles.sosButtonText}>SOS</Text>
-            </TouchableOpacity>
-          </View>
+          <View style={styles.skeletonHeaderBtn} />
+          <View style={styles.skeletonHeaderBtn} />
         </View>
-        {renderSkeleton()}
+        <View style={{ padding: 24 }}>
+          {[1, 2, 3].map((i) => (
+            <Animated.View
+              key={i}
+              style={[styles.skeletonCard, { opacity: skeletonAnim }]}
+            />
+          ))}
+        </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={[styles.container, { paddingTop: 4}]}>
-      <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-        <View style={{ flex: 1 }}>
-          <View style={styles.header}>
-            <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
-            >
-              <TouchableOpacity style={styles.sosButton} onPress={playSos}>
-                <Text style={styles.sosButtonText}>SOS</Text>
-              </TouchableOpacity>
-            </View>
+    <SafeAreaView style={styles.container}>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Emergency</Text>
+        <View style={styles.headerRight}>
+          <Animated.View style={{ transform: [{ scale: sosPulse }] }}>
+            <TouchableOpacity style={styles.sosButton} onPress={handleSOS}>
+              <Text style={styles.sosButtonText}>SOS</Text>
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
+      </View>
+
+      {contacts.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <View style={styles.emptyIllustration}>
+            <Ionicons
+              name="shield-checkmark-outline"
+              size={80}
+              color="#E5E5EA"
+            />
           </View>
-          {contacts.length === 0 ? (
-            <View style={styles.centerContainer}>
-              <View style={styles.emptyIconContainer}>
-                <Ionicons name="people" size={80} color="#E5E5EA" />
-              </View>
-              <Text style={styles.emptyTitle}>No Contacts Yet</Text>
-              <Text style={styles.emptySubtitle}>
-                Add your emergency contacts to quickly call them when needed
+          <Text style={styles.emptyTitle}>Secure Your Safety</Text>
+          <Text style={styles.emptySubtitle}>
+            Add trusted contacts to notify them instantly during emergencies.
+          </Text>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={() =>
+              router.push("/screens/Contacts/AddEditContactScreen")
+            }
+          >
+            <Ionicons name="add" size={22} color="#FFF" />
+            <Text style={styles.primaryButtonText}>Add Contact</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <FlatList
+          data={contacts}
+          keyExtractor={(item) => String(item.id)}
+          renderItem={renderContact}
+          contentContainerStyle={styles.listContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={loadContacts}
+              tintColor="#7A2CFF"
+            />
+          }
+          ListHeaderComponent={
+            <View style={styles.listHeader}>
+              <Text style={styles.listHeaderText}>
+                {contacts.length} Trusted People
               </Text>
               <TouchableOpacity
-                style={styles.emptyButton}
-                onPress={handleAddContact}
+                onPress={() =>
+                  router.push("/screens/Contacts/AddEditContactScreen")
+                }
               >
-                <Ionicons name="add" size={20} color="#FFF" />
-                <Text style={styles.emptyButtonText}>Add First Contact</Text>
+                <Text style={styles.addText}>+ Add New</Text>
               </TouchableOpacity>
             </View>
-          ) : (
-            <FlatList
-              data={contacts}
-              keyExtractor={(item) => String(item.id)}
-              renderItem={renderContact}
-              contentContainerStyle={[
-                styles.list,
-                { paddingBottom: insets.bottom + 20 },
-              ]}
-              showsVerticalScrollIndicator={false}
-              refreshControl={
-                <RefreshControl
-                  refreshing={refreshing}
-                  onRefresh={onRefresh}
-                  colors={["#7A2CFF"]}
-                  tintColor="#7A2CFF"
-                />
-              }
-              ListHeaderComponent={
-                <View style={styles.listHeader}>
-                  <Text style={styles.sectionTitle}>
-                    {contacts.length} Contact{contacts.length !== 1 ? "s" : ""}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.addFloatingButton}
-                    onPress={handleAddContact}
-                  >
-                    <Ionicons name="add" size={20} color="#7A2CFF" />
-                    <Text style={styles.addFloatingText}>Add New</Text>
-                  </TouchableOpacity>
-                </View>
-              }
-            />
-          )}
-        </View>
-      </TouchableWithoutFeedback>
+          }
+        />
+      )}
 
-      {/* SOS playing modal */}
-      <Modal visible={sosPlaying} transparent animationType="fade">
-        <SafeAreaView style={styles.sosOverlay}>
+      {/* SOS MODAL */}
+      <Modal visible={sosPlaying} transparent animationType="slide">
+        <View style={styles.sosOverlay}>
           <View style={styles.sosPanel}>
-            <Text style={styles.sosTitle}>SOS Playing</Text>
-            <Text style={styles.sosSubtitle}>Emergency audio is playing</Text>
-            <TouchableOpacity style={styles.stopSosButton} onPress={stopSos}>
-              <Text style={styles.stopSosButtonText}>Stop</Text>
+            <View style={styles.sosAlertCircle}>
+              <Ionicons name="alert-active" size={50} color="#FFF" />
+            </View>
+            <Text style={styles.sosPanelTitle}>SOS ALERT ACTIVE</Text>
+            <Text style={styles.sosPanelSubtitle}>
+              Sending location and playing alarm...
+            </Text>
+            <TouchableOpacity style={styles.stopButton} onPress={stopSos}>
+              <Text style={styles.stopButtonText}>STOP ALARM</Text>
             </TouchableOpacity>
           </View>
-        </SafeAreaView>
+        </View>
       </Modal>
-      <ActionModal />
+
+      {/* ACTION MODAL */}
+      <Modal
+        visible={actionModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionModalVisible(false)}
+      >
+        <TouchableWithoutFeedback onPress={() => setActionModalVisible(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.actionSheet}>
+              <View style={styles.sheetHandle} />
+              <Text style={styles.sheetTitle}>{selectedContact?.nickname}</Text>
+
+              <TouchableOpacity
+                style={styles.sheetOption}
+                onPress={() => {
+                  setActionModalVisible(false);
+                  router.push({
+                    pathname: "/screens/Contacts/AddEditContactScreen",
+                    params: { contact: JSON.stringify(selectedContact) },
+                  });
+                }}
+              >
+                <Ionicons name="create-outline" size={22} color="#1A1A1A" />
+                <Text style={styles.sheetOptionText}>Edit Information</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.sheetOption, { borderBottomWidth: 0 }]}
+                onPress={() => {
+                  setActionModalVisible(false); /* Add Delete Logic Here */
+                }}
+              >
+                <Ionicons name="trash-outline" size={22} color="#FF3B30" />
+                <Text style={[styles.sheetOptionText, { color: "#FF3B30" }]}>
+                  Remove Contact
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-// Keep all the existing styles from your original code
-// (They remain exactly the same, just remove modal-related styles if you want)
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#FFFFFF",
+  container: { flex: 1, backgroundColor: "#F8F9FE" },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 24,
+    paddingVertical: 15,
+    backgroundColor: "#FFF",
   },
-  centerContainer: {
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: "900",
+    color: "#1A1A1A",
+    letterSpacing: -0.5,
+  },
+  sosButton: {
+    backgroundColor: "#FF3B30",
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 12,
+    shadowColor: "#FF3B30",
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  sosButtonText: { color: "#FFF", fontWeight: "900", fontSize: 14 },
+  listContent: { padding: 24 },
+  listHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: 20,
+    alignItems: "center",
+  },
+  listHeaderText: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#8E8E93",
+    letterSpacing: 1,
+  },
+  addText: { color: "#7A2CFF", fontWeight: "700" },
+  card: {
+    backgroundColor: "#FFF",
+    borderRadius: 24,
+    padding: 16,
+    marginBottom: 16,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  contactRow: { flexDirection: "row", alignItems: "center" },
+  avatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 18,
+    backgroundColor: "#7A2CFF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarText: { color: "#FFF", fontWeight: "bold", fontSize: 18 },
+  contactInfo: { flex: 1, marginLeft: 16 },
+  name: { fontSize: 17, fontWeight: "700", color: "#1A1A1A", marginBottom: 2 },
+  phone: { fontSize: 14, color: "#8E8E93", fontWeight: "500" },
+  cardActions: { flexDirection: "row", gap: 8 },
+  iconButton: { padding: 10, backgroundColor: "#F2F2F7", borderRadius: 12 },
+
+  // Empty State
+  emptyContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     padding: 40,
   },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 16,
-    color: "#8E8E93",
-  },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 12,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
-  },
-  backButton: {
-    padding: 4,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-  },
-  addButton: {
-    padding: 8,
-  },
-  list: {
-    paddingBottom: 20,
-  },
-  listHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 12,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#000",
-  },
-  addFloatingButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F2F2F7",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 20,
-    gap: 6,
-  },
-  addFloatingText: {
-    fontSize: 14,
-    color: "#7A2CFF",
-    fontWeight: "600",
-  },
-  card: {
-    backgroundColor: "#FFFFFF",
-    marginHorizontal: 16,
-    marginBottom: 12,
-    borderRadius: 16,
-    padding: 16,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: "#F2F2F7",
-  },
-  contactRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  avatar: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    justifyContent: "center",
-    alignItems: "center",
-    marginRight: 16,
-  },
-  avatarText: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#FFFFFF",
-  },
-  contactInfo: {
-    flex: 1,
-    paddingVertical: 8,
-  },
-  name: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#000",
-    marginBottom: 4,
-  },
-  phone: {
-    fontSize: 14,
-    color: "#8E8E93",
-  },
-  moreButton: {
-    padding: 8,
-    marginLeft: 8,
-  },
-  // Action Modal Styles
-  actionModalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
-  },
-  actionModalContainer: {
-    flex: 1,
-    justifyContent: "flex-end",
-  },
-  actionModalContent: {
-    backgroundColor: "#FFFFFF",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-  },
-  actionModalHeader: {
-    alignItems: "center",
-    paddingVertical: 24,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
-  },
-  actionModalTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-    marginBottom: 4,
-  },
-  actionModalSubtitle: {
-    fontSize: 16,
-    color: "#8E8E93",
-  },
-  actionOption: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 16,
-    paddingHorizontal: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
-  },
-  deleteOption: {
-    borderBottomWidth: 0,
-  },
-  actionIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    justifyContent: "center",
-    alignItems: "center",
-    marginRight: 16,
-  },
-  actionTextContainer: {
-    flex: 1,
-  },
-  actionTitle: {
-    fontSize: 17,
-    fontWeight: "600",
-    color: "#000",
-    marginBottom: 2,
-  },
-  actionSubtitle: {
-    fontSize: 14,
-    color: "#8E8E93",
-  },
-  deleteText: {
-    color: "#FF3B30",
-  },
-  deleteSubtitle: {
-    color: "#FF3B30",
-    opacity: 0.8,
-  },
-  cancelActionButton: {
-    marginTop: 16,
-    marginHorizontal: 20,
-    paddingVertical: 16,
-    backgroundColor: "#F2F2F7",
-    borderRadius: 12,
-    alignItems: "center",
-  },
-  cancelActionButtonText: {
-    fontSize: 17,
-    fontWeight: "600",
-    color: "#7A2CFF",
-  },
-  emptyIconContainer: {
-    marginBottom: 16,
-  },
   emptyTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-    marginBottom: 8,
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#1A1A1A",
+    marginTop: 20,
   },
   emptySubtitle: {
-    fontSize: 14,
-    color: "#8E8E93",
     textAlign: "center",
-    marginBottom: 24,
-    lineHeight: 20,
+    color: "#8E8E93",
+    marginTop: 10,
+    lineHeight: 22,
   },
-  emptyButton: {
+  primaryButton: {
     flexDirection: "row",
-    alignItems: "center",
     backgroundColor: "#7A2CFF",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 12,
+    paddingHorizontal: 24,
+    paddingVertical: 16,
+    borderRadius: 20,
+    marginTop: 30,
+    alignItems: "center",
     gap: 8,
   },
-  emptyButtonText: {
-    color: "#FFFFFF",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  // Skeleton Styles
-  skeletonContainer: {
+  primaryButtonText: { color: "#FFF", fontWeight: "700", fontSize: 16 },
+
+  // Modals
+  modalBackdrop: {
     flex: 1,
-    paddingHorizontal: 16,
-    paddingTop: 16,
+    backgroundColor: "rgba(0,0,0,0.4)",
+    justifyContent: "flex-end",
   },
-  skeletonHeader: {
+  actionSheet: {
+    backgroundColor: "#FFF",
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    padding: 24,
+    paddingBottom: 40,
+  },
+  sheetHandle: {
+    width: 40,
+    height: 5,
+    backgroundColor: "#E5E5EA",
+    borderRadius: 10,
+    alignSelf: "center",
     marginBottom: 20,
   },
-  skeletonTitle: {
-    width: 180,
-    height: 28,
-    backgroundColor: "#F2F2F7",
-    borderRadius: 8,
+  sheetTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    textAlign: "center",
+    marginBottom: 25,
   },
-  skeletonCard: {
-    backgroundColor: "#FFFFFF",
-    marginBottom: 12,
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "#F2F2F7",
-  },
-  skeletonRow: {
+  sheetOption: {
     flexDirection: "row",
     alignItems: "center",
+    paddingVertical: 18,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F2F2F7",
+    gap: 15,
   },
-  skeletonAvatar: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: "#F2F2F7",
-    marginRight: 16,
-  },
-  skeletonInfo: {
-    flex: 1,
-  },
-  skeletonLine: {
-    height: 16,
-    width: "70%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-    marginBottom: 8,
-  },
-  skeletonLineShort: {
-    height: 12,
-    width: "40%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-  },
-  skeletonButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "#F2F2F7",
-  },
-  modalBackground: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  sosButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: "#FF3B30",
-    borderRadius: 10,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  sosButtonText: {
-    color: "#FFF",
-    fontWeight: "700",
-    fontSize: 14,
-  },
+  sheetOptionText: { fontSize: 16, fontWeight: "600", color: "#1A1A1A" },
+
   sosOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: "rgba(255, 59, 48, 0.95)",
     justifyContent: "center",
     alignItems: "center",
   },
-  sosPanel: {
-    width: "80%",
-    backgroundColor: "#FFF",
-    padding: 24,
-    borderRadius: 16,
+  sosPanel: { alignItems: "center", padding: 30 },
+  sosAlertCircle: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    justifyContent: "center",
     alignItems: "center",
+    marginBottom: 20,
   },
-  sosTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-    marginBottom: 8,
+  sosPanelTitle: { color: "#FFF", fontSize: 24, fontWeight: "900" },
+  sosPanelSubtitle: { color: "#FFF", opacity: 0.8, marginTop: 10 },
+  stopButton: {
+    backgroundColor: "#FFF",
+    paddingHorizontal: 40,
+    paddingVertical: 18,
+    borderRadius: 20,
+    marginTop: 40,
   },
-  sosSubtitle: {
-    fontSize: 14,
-    color: "#8E8E93",
+  stopButtonText: { color: "#FF3B30", fontWeight: "900", fontSize: 16 },
+
+  // Skeletons
+  skeletonHeaderBtn: {
+    width: 80,
+    height: 35,
+    backgroundColor: "#E1E1E1",
+    borderRadius: 10,
+  },
+  skeletonCard: {
+    height: 90,
+    backgroundColor: "#E1E1E1",
+    borderRadius: 24,
     marginBottom: 16,
-    textAlign: "center",
-  },
-  stopSosButton: {
-    backgroundColor: "#FF3B30",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  stopSosButtonText: {
-    color: "#FFF",
-    fontWeight: "700",
   },
 });

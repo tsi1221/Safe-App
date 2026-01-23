@@ -7,7 +7,6 @@ import {
   Alert,
   Animated,
   Image,
-  Keyboard,
   Linking,
   Modal,
   RefreshControl,
@@ -27,6 +26,7 @@ export default function SettingsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [editData, setEditData] = useState({
     full_name: "",
     phone: "",
@@ -34,12 +34,8 @@ export default function SettingsScreen() {
     longitude: "",
   });
 
-  // Track keyboard dismiss state
-  const [keyboardDismissed, setKeyboardDismissed] = useState(false);
-
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const modalAnim = useRef(new Animated.Value(0)).current;
-  const skeletonAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     loadProfile();
@@ -48,41 +44,40 @@ export default function SettingsScreen() {
       duration: 300,
       useNativeDriver: true,
     }).start();
-
-    // Skeleton animation
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(skeletonAnim, {
-          toValue: 1,
-          duration: 800,
-          useNativeDriver: true,
-        }),
-        Animated.timing(skeletonAnim, {
-          toValue: 0,
-          duration: 800,
-          useNativeDriver: true,
-        }),
-      ]),
-    ).start();
-
-    // Add keyboard listeners
-    const showSubscription = Keyboard.addListener("keyboardDidShow", () => {
-      setKeyboardDismissed(false);
-    });
-    const hideSubscription = Keyboard.addListener("keyboardDidHide", () => {
-      setKeyboardDismissed(false); // Reset on hide
-    });
-
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-    };
   }, []);
+
+  const loadProfile = async () => {
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const user = userData?.user;
+      if (!user) {
+        router.replace("/screens/Login/Login");
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select(
+          "full_name, email, phone, avatar_url, latitude, longitude, username",
+        )
+        .eq("id", user.id)
+        .single();
+
+      if (error) throw error;
+
+      setProfile(data || {});
+    } catch (e) {
+      console.warn("Failed to load profile", e.message || e);
+      Alert.alert("Error", "Failed to load profile");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
 
   const openEditModal = async () => {
     if (!profile) return;
 
-    // If location is not set, try to get current location
     let initialLat = profile.latitude?.toString() || "";
     let initialLng = profile.longitude?.toString() || "";
 
@@ -115,12 +110,11 @@ export default function SettingsScreen() {
 
   const getCurrentLocation = async () => {
     try {
-      // Request permission
       let { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
         Alert.alert(
           "Permission Denied",
-          "Location permission is required to get your current location. Please enable it in settings.",
+          "Location permission is required. Please enable it in settings.",
           [
             { text: "Cancel", style: "cancel" },
             { text: "Open Settings", onPress: () => Linking.openSettings() },
@@ -129,10 +123,9 @@ export default function SettingsScreen() {
         return null;
       }
 
-      // Get current location
       let location = await Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.High,
-        timeout: 10000, // 10 seconds timeout
+        timeout: 10000,
       });
 
       return {
@@ -141,10 +134,7 @@ export default function SettingsScreen() {
       };
     } catch (error) {
       console.error("Error getting location:", error);
-      Alert.alert(
-        "Location Error",
-        "Unable to get your current location. Please try again or enter coordinates manually.",
-      );
+      Alert.alert("Location Error", "Unable to get your current location.");
       return null;
     }
   };
@@ -167,62 +157,7 @@ export default function SettingsScreen() {
       useNativeDriver: true,
     }).start(() => {
       setModalVisible(false);
-      // Reset keyboard state
-      setKeyboardDismissed(false);
     });
-  };
-
-  const loadProfile = async () => {
-    try {
-      const { data: userData } = await supabase.auth.getUser();
-      const user = userData?.user;
-      if (!user) {
-        router.replace("/screens/Login/Login");
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from("profiles")
-        .select(
-          "full_name, email, phone, avatar_url, latitude, longitude, username",
-        )
-        .eq("id", user.id)
-        .single();
-
-      if (error) throw error;
-
-      // If no location set, try to get current location and update
-      if (!data.latitude || !data.longitude) {
-        try {
-          const location = await getCurrentLocation();
-          if (location) {
-            const { error: updateError } = await supabase
-              .from("profiles")
-              .update({
-                latitude: location.latitude,
-                longitude: location.longitude,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", user.id);
-
-            if (!updateError) {
-              data.latitude = location.latitude;
-              data.longitude = location.longitude;
-            }
-          }
-        } catch (locationError) {
-          console.log("Couldn't set location automatically:", locationError);
-        }
-      }
-
-      setProfile(data || {});
-    } catch (e) {
-      console.warn("Failed to load profile", e.message || e);
-      Alert.alert("Error", "Failed to load profile");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
   };
 
   const onRefresh = () => {
@@ -251,7 +186,6 @@ export default function SettingsScreen() {
         updated_at: new Date().toISOString(),
       };
 
-      // Add latitude and longitude if provided
       if (editData.latitude.trim() && editData.longitude.trim()) {
         const lat = parseFloat(editData.latitude);
         const lng = parseFloat(editData.longitude);
@@ -287,7 +221,7 @@ export default function SettingsScreen() {
       ]);
     } catch (error) {
       console.error("Error updating profile:", error);
-      Alert.alert("Error", "Failed to update profile. Please try again.");
+      Alert.alert("Error", "Failed to update profile.");
     } finally {
       setSaving(false);
     }
@@ -342,261 +276,13 @@ export default function SettingsScreen() {
     return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
   };
 
-  const renderSkeleton = () => {
-    const opacity = skeletonAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: [0.3, 0.7],
-    });
-
-    return (
-      <View style={styles.skeletonContainer}>
-        <View style={styles.skeletonHeader}>
-          <View style={styles.skeletonAvatar} />
-          <View style={styles.skeletonInfo}>
-            <View style={styles.skeletonLine} />
-            <View style={styles.skeletonLineShort} />
-            <View style={styles.skeletonLineShorter} />
-          </View>
-        </View>
-
-        <View style={styles.skeletonSection}>
-          <View style={styles.skeletonSectionTitle} />
-          <View style={styles.skeletonSectionLine} />
-          <View style={styles.skeletonSectionLine} />
-        </View>
-
-        <View style={styles.skeletonButton} />
-      </View>
-    );
-  };
-
-  const EditProfileModal = () => (
-    <Modal
-      animationType="fade"
-      transparent={true}
-      visible={modalVisible}
-      onRequestClose={closeModal}
-    >
-      <View style={styles.modalOverlay}>
-        <Animated.View
-          style={[
-            styles.modalContent,
-            {
-              transform: [
-                {
-                  translateY: modalAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [300, 0],
-                  }),
-                },
-              ],
-            },
-          ]}
-        >
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Edit Profile</Text>
-            <TouchableOpacity
-              onPress={closeModal}
-              style={styles.closeButton}
-              disabled={saving}
-            >
-              <Ionicons name="close" size={24} color="#8E8E93" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.modalBody}
-            keyboardShouldPersistTaps="handled" // Fix: Prevent keyboard from closing on tap
-            keyboardDismissMode="none" // Prevent keyboard from dismissing on scroll
-          >
-            <View style={styles.avatarPreview}>
-              <View style={styles.largeAvatar}>
-                <Text style={styles.largeAvatarText}>
-                  {avatarInitials(editData.full_name)}
-                </Text>
-              </View>
-              <Text style={styles.avatarHint}>
-                {editData.full_name || "Your Avatar"}
-              </Text>
-            </View>
-
-            <View style={styles.inputGroup}>
-              <View style={styles.inputLabelRow}>
-                <Ionicons name="person" size={20} color="#7A2CFF" />
-                <Text style={styles.inputLabel}>Full Name *</Text>
-              </View>
-              <TextInput
-                style={styles.textInput}
-                value={editData.full_name}
-                onChangeText={(text) =>
-                  setEditData((prev) => ({ ...prev, full_name: text }))
-                }
-                blurOnSubmit={false}
-                onFocus={() => setKeyboardDismissed(false)}
-                placeholder="Enter your full name"
-                placeholderTextColor="#999"
-                maxLength={50}
-                autoCorrect={false}
-                autoCapitalize="words"
-              />
-              <Text style={styles.charCounter}>
-                {editData.full_name.length}/50
-              </Text>
-            </View>
-
-            <View style={styles.inputGroup}>
-              <View style={styles.inputLabelRow}>
-                <Ionicons name="call" size={20} color="#7A2CFF" />
-                <Text style={styles.inputLabel}>Phone Number</Text>
-              </View>
-              <TextInput
-                style={styles.textInput}
-                value={editData.phone}
-                onChangeText={(text) =>
-                  setEditData((prev) => ({ ...prev, phone: text }))
-                }
-                blurOnSubmit={false}
-                onFocus={() => setKeyboardDismissed(false)}
-                placeholder="e.g., +1 (555) 123-4567"
-                placeholderTextColor="#999"
-                keyboardType="phone-pad"
-                maxLength={20}
-                autoCorrect={false}
-              />
-            </View>
-
-            <View style={styles.inputGroup}>
-              <View style={styles.inputLabelRow}>
-                <Ionicons name="location" size={20} color="#7A2CFF" />
-                <Text style={styles.inputLabel}>Location Coordinates</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.locationButtonModal}
-                onPress={handleGetCurrentLocation}
-                disabled={saving}
-              >
-                <Ionicons name="navigate" size={20} color="#7A2CFF" />
-                <Text style={styles.locationButtonTextModal}>
-                  Use Current Location
-                </Text>
-              </TouchableOpacity>
-              <View style={styles.coordinatesRow}>
-                <View style={styles.coordinateInput}>
-                  <Text style={styles.coordinateLabel}>Latitude</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={editData.latitude}
-                    onChangeText={(text) =>
-                      setEditData((prev) => ({ ...prev, latitude: text }))
-                    }
-                    blurOnSubmit={false}
-                    onFocus={() => setKeyboardDismissed(false)}
-                    placeholder="e.g., 37.7749"
-                    placeholderTextColor="#999"
-                    keyboardType="numbers-and-punctuation" // Better for decimal input
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    returnKeyType="next"
-                  />
-                </View>
-                <View style={styles.coordinateInput}>
-                  <Text style={styles.coordinateLabel}>Longitude</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={editData.longitude}
-                    onChangeText={(text) =>
-                      setEditData((prev) => ({ ...prev, longitude: text }))
-                    }
-                    blurOnSubmit={false}
-                    onFocus={() => setKeyboardDismissed(false)}
-                    placeholder="e.g., -122.4194"
-                    placeholderTextColor="#999"
-                    keyboardType="numbers-and-punctuation" // Better for decimal input
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    returnKeyType="done"
-                  />
-                </View>
-              </View>
-              <Text style={styles.inputHint}>
-                Optional: Set your default location for emergency services
-              </Text>
-            </View>
-
-            <View style={styles.tipsContainer}>
-              <View style={styles.tipHeader}>
-                <Ionicons name="information-circle" size={20} color="#FF9500" />
-                <Text style={styles.tipTitle}>Tips</Text>
-              </View>
-              <View style={styles.tipItem}>
-                <View style={styles.tipBullet} />
-                <Text style={styles.tipText}>
-                  Your full name is required for identification
-                </Text>
-              </View>
-              <View style={styles.tipItem}>
-                <View style={styles.tipBullet} />
-                <Text style={styles.tipText}>
-                  Phone number helps emergency contacts reach you
-                </Text>
-              </View>
-              <View style={styles.tipItem}>
-                <View style={styles.tipBullet} />
-                <Text style={styles.tipText}>
-                  Tap "Use Current Location" to automatically set your
-                  coordinates
-                </Text>
-              </View>
-              <View style={styles.tipItem}>
-                <View style={styles.tipBullet} />
-                <Text style={styles.tipText}>
-                  Location coordinates should be in decimal format (e.g.,
-                  9.0054, 38.7636)
-                </Text>
-              </View>
-            </View>
-          </ScrollView>
-
-          <View style={styles.modalFooter}>
-            <TouchableOpacity
-              style={styles.cancelButton}
-              onPress={closeModal}
-              disabled={saving}
-            >
-              <Text style={styles.cancelButtonText}>Cancel</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.saveButton,
-                (!editData.full_name.trim() || saving) &&
-                  styles.saveButtonDisabled,
-              ]}
-              onPress={handleSaveProfile}
-              disabled={!editData.full_name.trim() || saving}
-            >
-              {saving ? (
-                <ActivityIndicator size="small" color="#FFF" />
-              ) : (
-                <>
-                  <Ionicons name="save" size={20} color="#FFF" />
-                  <Text style={styles.saveButtonText}>Save Changes</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        </Animated.View>
-      </View>
-    </Modal>
-  );
-
-  const renderHeader = () => <View style={styles.header}></View>;
-
   if (loading) {
     return (
       <View style={styles.container}>
-        <View style={styles.content}>{renderSkeleton()}</View>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#7A2CFF" />
+          <Text style={styles.loadingText}>Loading profile...</Text>
+        </View>
       </View>
     );
   }
@@ -613,15 +299,22 @@ export default function SettingsScreen() {
             tintColor="#7A2CFF"
           />
         }
-        keyboardShouldPersistTaps="handled" // Prevent keyboard from closing on tap
-        keyboardDismissMode="none" // Prevent keyboard from dismissing on scroll
       >
         <Animated.View style={[styles.content, { opacity: fadeAnim }]}>
           {/* Profile Card */}
           <View style={styles.profileCard}>
             <View style={styles.profileHeader}>
-              <View style={styles.avatarContainer}>
-                {profile?.avatar_url ? (
+              <TouchableOpacity
+                style={styles.avatarContainer}
+                disabled={uploadingAvatar}
+              >
+                {uploadingAvatar ? (
+                  <View
+                    style={[styles.avatarPlaceholder, styles.avatarLoading]}
+                  >
+                    <ActivityIndicator color="#FFF" />
+                  </View>
+                ) : profile?.avatar_url ? (
                   <Image
                     source={{ uri: profile.avatar_url }}
                     style={styles.avatar}
@@ -633,7 +326,9 @@ export default function SettingsScreen() {
                     </Text>
                   </View>
                 )}
-              </View>
+               
+               
+              </TouchableOpacity>
 
               <View style={styles.profileInfo}>
                 <Text style={styles.profileName}>
@@ -685,7 +380,6 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          {/* Location Section */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <Ionicons name="map" size={24} color="#7A2CFF" />
@@ -720,7 +414,7 @@ export default function SettingsScreen() {
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <Ionicons name="settings" size={24} color="#7A2CFF" />
-              <Text style={styles.sectionTitle}>Account</Text>
+              <Text style={styles.sectionTitle}>Profile</Text>
             </View>
 
             <TouchableOpacity style={styles.menuItem} onPress={openEditModal}>
@@ -757,7 +451,174 @@ export default function SettingsScreen() {
         </Animated.View>
       </ScrollView>
 
-      <EditProfileModal />
+      {/* Edit Profile Modal */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={modalVisible}
+        onRequestClose={closeModal}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Edit Profile</Text>
+              <TouchableOpacity
+                onPress={closeModal}
+                style={styles.closeButton}
+                disabled={saving}
+              >
+                <Ionicons name="close" size={24} color="#8E8E93" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalBody}
+            >
+              <View style={styles.avatarPreview}>
+                <TouchableOpacity style={styles.avatarUploadContainer}>
+                  {uploadingAvatar ? (
+                    <View style={styles.avatarLoading}>
+                      <ActivityIndicator color="#7A2CFF" size="large" />
+                    </View>
+                  ) : profile?.avatar_url ? (
+                    <Image
+                      source={{ uri: profile.avatar_url }}
+                      style={styles.largeAvatar}
+                    />
+                  ) : (
+                    <View style={styles.largeAvatarPlaceholder}>
+                      <Text style={styles.largeAvatarText}>
+                        {avatarInitials(profile?.full_name)}
+                      </Text>
+                    </View>
+                  )}
+                 
+                </TouchableOpacity>
+                <Text style={styles.avatarHint}>
+                  Tap to change profile picture
+                </Text>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <View style={styles.inputLabelRow}>
+                  <Ionicons name="person" size={20} color="#7A2CFF" />
+                  <Text style={styles.inputLabel}>Full Name *</Text>
+                </View>
+                <TextInput
+                  style={styles.textInput}
+                  value={editData.full_name}
+                  onChangeText={(text) =>
+                    setEditData((prev) => ({ ...prev, full_name: text }))
+                  }
+                  placeholder="Enter your full name"
+                  placeholderTextColor="#999"
+                  maxLength={50}
+                  autoCapitalize="words"
+                />
+                <Text style={styles.charCounter}>
+                  {editData.full_name.length}/50
+                </Text>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <View style={styles.inputLabelRow}>
+                  <Ionicons name="call" size={20} color="#7A2CFF" />
+                  <Text style={styles.inputLabel}>Phone Number</Text>
+                </View>
+                <TextInput
+                  style={styles.textInput}
+                  value={editData.phone}
+                  onChangeText={(text) =>
+                    setEditData((prev) => ({ ...prev, phone: text }))
+                  }
+                  placeholder="e.g., +1 (555) 123-4567"
+                  placeholderTextColor="#999"
+                  keyboardType="phone-pad"
+                  maxLength={20}
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <View style={styles.inputLabelRow}>
+                  <Ionicons name="location" size={20} color="#7A2CFF" />
+                  <Text style={styles.inputLabel}>Location Coordinates</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.locationButtonModal}
+                  onPress={handleGetCurrentLocation}
+                  disabled={saving}
+                >
+                  <Ionicons name="navigate" size={20} color="#7A2CFF" />
+                  <Text style={styles.locationButtonTextModal}>
+                    Use Current Location
+                  </Text>
+                </TouchableOpacity>
+                <View style={styles.coordinatesRow}>
+                  <View style={styles.coordinateInput}>
+                    <Text style={styles.coordinateLabel}>Latitude</Text>
+                    <TextInput
+                      style={styles.textInput}
+                      value={editData.latitude}
+                      onChangeText={(text) =>
+                        setEditData((prev) => ({ ...prev, latitude: text }))
+                      }
+                      placeholder="e.g., 37.7749"
+                      placeholderTextColor="#999"
+                      keyboardType="numbers-and-punctuation"
+                    />
+                  </View>
+                  <View style={styles.coordinateInput}>
+                    <Text style={styles.coordinateLabel}>Longitude</Text>
+                    <TextInput
+                      style={styles.textInput}
+                      value={editData.longitude}
+                      onChangeText={(text) =>
+                        setEditData((prev) => ({ ...prev, longitude: text }))
+                      }
+                      placeholder="e.g., -122.4194"
+                      placeholderTextColor="#999"
+                      keyboardType="numbers-and-punctuation"
+                    />
+                  </View>
+                </View>
+                <Text style={styles.inputHint}>
+                  Optional: Set your default location for emergency services
+                </Text>
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={styles.cancelButton}
+                onPress={closeModal}
+                disabled={saving}
+              >
+                <Text style={styles.cancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.saveButton,
+                  (!editData.full_name.trim() || saving) &&
+                    styles.saveButtonDisabled,
+                ]}
+                onPress={handleSaveProfile}
+                disabled={!editData.full_name.trim() || saving}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <>
+                    <Ionicons name="save" size={20} color="#FFF" />
+                    <Text style={styles.saveButtonText}>Save Changes</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -767,27 +628,15 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFFFF",
   },
-  header: {
-    flexDirection: "row",
+  loadingContainer: {
+    flex: 1,
+    justifyContent: "center",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingTop: 50,
-    paddingBottom: 12,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
   },
-  backButton: {
-    padding: 4,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-  },
-  editButton: {
-    padding: 4,
+  loadingText: {
+    marginTop: 10,
+    fontSize: 16,
+    color: "#7A2CFF",
   },
   content: {
     paddingBottom: 40,
@@ -814,6 +663,7 @@ const styles = StyleSheet.create({
   },
   avatarContainer: {
     marginRight: 16,
+    position: "relative",
   },
   avatar: {
     width: 80,
@@ -828,10 +678,26 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+  avatarLoading: {
+    backgroundColor: "#F0E6FF",
+  },
   avatarText: {
     fontSize: 32,
     fontWeight: "700",
     color: "#FFFFFF",
+  },
+  avatarEditIcon: {
+    position: "absolute",
+    bottom: 0,
+    right: 0,
+    backgroundColor: "#7A2CFF",
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 2,
+    borderColor: "#FFF",
   },
   profileInfo: {
     flex: 1,
@@ -845,6 +711,15 @@ const styles = StyleSheet.create({
   profileUsername: {
     fontSize: 16,
     color: "#8E8E93",
+    marginBottom: 8,
+  },
+  uploadHintButton: {
+    alignSelf: "flex-start",
+  },
+  uploadHintText: {
+    fontSize: 14,
+    color: "#7A2CFF",
+    fontWeight: "600",
   },
   infoGrid: {
     gap: 16,
@@ -872,6 +747,19 @@ const styles = StyleSheet.create({
     color: "#FF9500",
     marginTop: 2,
     fontStyle: "italic",
+  },
+  testButton: {
+    backgroundColor: "#FF6B6B",
+    padding: 12,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderRadius: 8,
+    alignItems: "center",
+  },
+  testButtonText: {
+    color: "#FFF",
+    fontWeight: "600",
+    fontSize: 14,
   },
   sectionCard: {
     backgroundColor: "#FFFFFF",
@@ -982,79 +870,6 @@ const styles = StyleSheet.create({
     color: "#FF3B30",
     opacity: 0.8,
   },
-  versionContainer: {
-    alignItems: "center",
-    marginTop: 24,
-    marginBottom: 40,
-  },
-  versionText: {
-    fontSize: 14,
-    color: "#8E8E93",
-  },
-  // Skeleton Styles
-  skeletonContainer: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  skeletonHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 24,
-  },
-  skeletonAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: "#F2F2F7",
-    marginRight: 16,
-  },
-  skeletonInfo: {
-    flex: 1,
-  },
-  skeletonLine: {
-    height: 24,
-    width: "60%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 6,
-    marginBottom: 8,
-  },
-  skeletonLineShort: {
-    height: 16,
-    width: "40%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-    marginBottom: 4,
-  },
-  skeletonLineShorter: {
-    height: 14,
-    width: "30%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-  },
-  skeletonSection: {
-    marginBottom: 16,
-  },
-  skeletonSectionTitle: {
-    height: 20,
-    width: "40%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-    marginBottom: 12,
-  },
-  skeletonSectionLine: {
-    height: 16,
-    width: "100%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 4,
-    marginBottom: 8,
-  },
-  skeletonButton: {
-    height: 52,
-    width: "100%",
-    backgroundColor: "#F2F2F7",
-    borderRadius: 12,
-    marginTop: 8,
-  },
   // Modal Styles
   modalOverlay: {
     flex: 1,
@@ -1098,19 +913,40 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 24,
   },
-  largeAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: "#007AFF",
-    justifyContent: "center",
-    alignItems: "center",
+  avatarUploadContainer: {
+    position: "relative",
     marginBottom: 8,
   },
+  largeAvatar: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+  },
+  largeAvatarPlaceholder: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: "#7A2CFF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   largeAvatarText: {
-    fontSize: 28,
+    fontSize: 36,
     fontWeight: "700",
     color: "#FFFFFF",
+  },
+  avatarEditBadge: {
+    position: "absolute",
+    bottom: 0,
+    right: 0,
+    backgroundColor: "#7A2CFF",
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 3,
+    borderColor: "#FFF",
   },
   avatarHint: {
     fontSize: 14,
@@ -1165,42 +1001,6 @@ const styles = StyleSheet.create({
     color: "#8E8E93",
     marginTop: 4,
   },
-  tipsContainer: {
-    backgroundColor: "#FFF8E1",
-    borderRadius: 12,
-    padding: 16,
-    marginTop: 8,
-  },
-  tipHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginBottom: 12,
-  },
-  tipTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#FF9500",
-  },
-  tipItem: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    marginBottom: 8,
-    gap: 8,
-  },
-  tipBullet: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "#FF9500",
-    marginTop: 8,
-  },
-  tipText: {
-    flex: 1,
-    fontSize: 14,
-    color: "#666",
-    lineHeight: 20,
-  },
   modalFooter: {
     flexDirection: "row",
     padding: 20,
@@ -1227,7 +1027,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingVertical: 16,
     borderRadius: 12,
-    backgroundColor: "#007AFF",
+    backgroundColor: "#7A2CFF",
     gap: 8,
   },
   saveButtonDisabled: {

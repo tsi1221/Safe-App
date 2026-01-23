@@ -1,24 +1,29 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-    Alert,
-    Keyboard,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Dimensions,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { supabase } from "../../supa/supabase-client";
+
+const { width } = Dimensions.get("window");
 
 export default function AddEditContactScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
 
-  // Parse the contact data once and store it in state
   const [initialContactData, setInitialContactData] = useState(null);
   const isEdit = !!params.contact;
 
@@ -26,10 +31,34 @@ export default function AddEditContactScreen() {
     nickname: "",
     phone_number: "",
   });
+
+  const [isPageReady, setIsPageReady] = useState(false); // For Skeleton
   const [loading, setLoading] = useState(false);
+  const [focusedField, setFocusedField] = useState(null);
+
+  // Animations
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideAnim = useRef(new Animated.Value(30)).current;
+  const shimmerAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // Parse contact data only once when component mounts or params.contact changes
+    // Start Skeleton Shimmer
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(shimmerAnim, {
+          toValue: 1,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(shimmerAnim, {
+          toValue: 0,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+      ]),
+    ).start();
+
+    // Load Data
     if (params.contact && !initialContactData) {
       try {
         const parsedData = JSON.parse(params.contact);
@@ -42,21 +71,34 @@ export default function AddEditContactScreen() {
         console.error("Error parsing contact data:", error);
       }
     }
-  }, [params.contact]); // Only depend on params.contact
+
+    // Simulate short loading for skeleton effect
+    setTimeout(() => {
+      setIsPageReady(true);
+      Animated.parallel([
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+        Animated.spring(slideAnim, {
+          toValue: 0,
+          tension: 50,
+          friction: 7,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }, 800);
+  }, [params.contact]);
 
   const handleSave = async () => {
     Keyboard.dismiss();
-
     if (!formData.nickname.trim() || !formData.phone_number.trim()) {
-      Alert.alert(
-        "Missing Information",
-        "Please fill in both nickname and phone number",
-      );
+      Alert.alert("Required", "Please fill in all fields to continue.");
       return;
     }
 
     setLoading(true);
-
     try {
       const { data: userData } = await supabase.auth.getUser();
       const user = userData?.user;
@@ -65,349 +107,299 @@ export default function AddEditContactScreen() {
         return;
       }
 
-      if (isEdit && initialContactData) {
-        // Update existing contact
-        const { error } = await supabase
-          .from("emergency_contact")
-          .update({
-            nickname: formData.nickname.trim(),
-            phone_number: formData.phone_number.trim(),
-          })
-          .eq("id", initialContactData.id)
-          .eq("user_id", user.id);
+      const payload = {
+        nickname: formData.nickname.trim(),
+        phone_number: formData.phone_number.trim(),
+        user_id: user.id,
+      };
 
-        if (error) throw error;
+      const { error } = isEdit
+        ? await supabase
+            .from("emergency_contact")
+            .update(payload)
+            .eq("id", initialContactData.id)
+        : await supabase.from("emergency_contact").insert(payload);
 
-        // Show success and go back
-        Alert.alert("Success", "Contact updated successfully!", [
-          { text: "OK", onPress: () => router.push("/screens/Contacts/contacts") },
-        ]);
-      } else {
-        // Add new contact
-        const { error } = await supabase.from("emergency_contact").insert({
-          nickname: formData.nickname.trim(),
-          phone_number: formData.phone_number.trim(),
-          user_id: user.id,
-        });
-
-        if (error) throw error;
-
-        // Show success and go back
-        Alert.alert("Success", "Contact added successfully!", [
-          { text: "OK", onPress: () => router.back() },
-        ]);
-      }
+      if (error) throw error;
+      router.back();
     } catch (error) {
-      console.error("Error saving contact:", error);
-      Alert.alert(
-        "Error",
-        `Failed to ${isEdit ? "update" : "add"} contact. Please try again.`,
-      );
+      Alert.alert("Error", "Something went wrong. Please try again.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDelete = () => {
-    if (!initialContactData) return;
+  const initials = formData.nickname
+    ? formData.nickname
+        .split(" ")
+        .map((s) => s[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase()
+    : null;
 
-    Alert.alert(
-      "Delete Contact",
-      `Are you sure you want to delete ${initialContactData.nickname}?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              const { data: userData } = await supabase.auth.getUser();
-              const user = userData?.user;
-              if (!user) {
-                router.replace("/screens/Login/Login");
-                return;
-              }
-
-              const { error } = await supabase
-                .from("emergency_contact")
-                .delete()
-                .eq("id", initialContactData.id)
-                .eq("user_id", user.id);
-
-              if (error) throw error;
-
-              Alert.alert("Success", "Contact deleted successfully!", [
-                { text: "OK", onPress: () => router.back() },
-              ]);
-            } catch (error) {
-              console.error("Error deleting contact:", error);
-              Alert.alert(
-                "Error",
-                "Failed to delete contact. Please try again.",
-              );
-            }
-          },
-        },
-      ],
+  // --- SKELETON COMPONENT ---
+  if (!isPageReady) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.header}>
+          <View style={styles.skeletonText} />
+        </View>
+        <View style={styles.scrollContent}>
+          <Animated.View
+            style={[styles.skeletonAvatar, { opacity: shimmerAnim }]}
+          />
+          <Animated.View
+            style={[styles.skeletonCard, { opacity: shimmerAnim }]}
+          >
+            <View style={styles.skeletonLine} />
+            <View style={styles.skeletonInput} />
+            <View style={[styles.skeletonLine, { marginTop: 20 }]} />
+            <View style={styles.skeletonInput} />
+          </Animated.View>
+        </View>
+      </SafeAreaView>
     );
-  };
+  }
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => router.back()}
-          style={styles.backButton}
-        >
-          <Ionicons name="arrow-back" size={24} color="#000" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>
-          {isEdit ? "Edit Contact" : "Add Contact"}
-        </Text>
-        <View style={{ width: 40 }} /> {/* Spacer for alignment */}
-      </View>
-
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={{ flex: 1 }}
       >
-        <View style={styles.avatarPreview}>
-          <View style={styles.largeAvatar}>
-            <Text style={styles.largeAvatarText}>
-              {formData.nickname
-                ? formData.nickname
-                    .split(" ")
-                    .map((s) => s[0])
-                    .slice(0, 2)
-                    .join("")
-                    .toUpperCase()
-                : "?"}
+        <View style={styles.header}>
+         
+          <Text style={styles.headerTitle}>
+            {isEdit ? "Update Contact" : "New Contact"}
+          </Text>
+          <View style={{ width: 40 }} />
+        </View>
+
+        <Animated.ScrollView
+          contentContainerStyle={styles.scrollContent}
+          style={{ opacity: fadeAnim, transform: [{ translateY: slideAnim }] }}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Avatar Section: Dynamic Icon vs Initials */}
+          <View style={styles.avatarSection}>
+            <View style={styles.largeAvatar}>
+              {initials ? (
+                <Text style={styles.largeAvatarText}>{initials}</Text>
+              ) : (
+                <Ionicons
+                  name="person"
+                  size={45}
+                  color="rgba(255,255,255,0.8)"
+                />
+              )}
+            </View>
+            <Text style={styles.avatarHint}>
+              {formData.nickname || "Emergency Contact"}
             </Text>
           </View>
-          <Text style={styles.avatarHint}>
-            {formData.nickname || "Contact Avatar"}
-          </Text>
-        </View>
 
-        <View style={styles.inputGroup}>
-          <View style={styles.inputLabelRow}>
-            <Ionicons name="person" size={20} color="#7A2CFF" />
-            <Text style={styles.inputLabel}>Nickname</Text>
+          {/* Form Card */}
+          <View style={styles.card}>
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>DISPLAY NAME</Text>
+              <View
+                style={[
+                  styles.inputWrapper,
+                  focusedField === "nickname" && styles.inputWrapperFocused,
+                ]}
+              >
+                <Ionicons
+                  name="person-outline"
+                  size={20}
+                  color={focusedField === "nickname" ? "#7A2CFF" : "#8E8E93"}
+                />
+                <TextInput
+                  style={styles.textInput}
+                  value={formData.nickname}
+                  onFocus={() => setFocusedField("nickname")}
+                  onBlur={() => setFocusedField(null)}
+                  onChangeText={(text) =>
+                    setFormData((p) => ({ ...p, nickname: text }))
+                  }
+                  placeholder="e.g. Mom"
+                  placeholderTextColor="#C7C7CC"
+                />
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>PHONE NUMBER</Text>
+              <View
+                style={[
+                  styles.inputWrapper,
+                  focusedField === "phone" && styles.inputWrapperFocused,
+                ]}
+              >
+                <Ionicons
+                  name="call-outline"
+                  size={20}
+                  color={focusedField === "phone" ? "#7A2CFF" : "#8E8E93"}
+                />
+                <TextInput
+                  style={styles.textInput}
+                  value={formData.phone_number}
+                  onFocus={() => setFocusedField("phone")}
+                  onBlur={() => setFocusedField(null)}
+                  onChangeText={(text) =>
+                    setFormData((p) => ({ ...p, phone_number: text }))
+                  }
+                  placeholder="+251 ..."
+                  keyboardType="phone-pad"
+                  placeholderTextColor="#C7C7CC"
+                />
+              </View>
+            </View>
           </View>
-          <TextInput
-            style={styles.textInput}
-            value={formData.nickname}
-            onChangeText={(text) =>
-              setFormData((prev) => ({ ...prev, nickname: text }))
-            }
-            placeholder="e.g., Mom, Dad, John"
-            placeholderTextColor="#999"
-            maxLength={30}
-            autoCorrect={false}
-            autoCapitalize="words"
-            returnKeyType="next"
-          />
-          <Text style={styles.charCounter}>{formData.nickname.length}/30</Text>
-        </View>
+        </Animated.ScrollView>
 
-        <View style={styles.inputGroup}>
-          <View style={styles.inputLabelRow}>
-            <Ionicons name="call" size={20} color="#7A2CFF" />
-            <Text style={styles.inputLabel}>Phone Number</Text>
-          </View>
-          <TextInput
-            style={styles.textInput}
-            value={formData.phone_number}
-            onChangeText={(text) =>
-              setFormData((prev) => ({ ...prev, phone_number: text }))
-            }
-            placeholder="e.g., +1 (555) 123-4567"
-            placeholderTextColor="#999"
-            keyboardType="phone-pad"
-            maxLength={20}
-            autoCorrect={false}
-            autoCapitalize="none"
-            returnKeyType="done"
-            onSubmitEditing={handleSave}
-          />
-          <Text style={styles.inputHint}>
-            Enter the phone number with country code
-          </Text>
-        </View>
-      </ScrollView>
-
-      <View style={styles.footer}>
-        {isEdit && (
+        <View style={styles.footer}>
           <TouchableOpacity
-            style={styles.deleteButton}
-            onPress={handleDelete}
+            style={[styles.saveButton, loading && { opacity: 0.7 }]}
+            onPress={handleSave}
             disabled={loading}
           >
-            <Ionicons name="trash" size={20} color="#FF3B30" />
-            <Text style={styles.deleteButtonText}>Delete Contact</Text>
+            {loading ? (
+              <ActivityIndicator color="#FFF" />
+            ) : (
+              <>
+                <Text style={styles.saveButtonText}>
+                  {isEdit ? "Update Contact" : "Add to Emergency List"}
+                </Text>
+                <Ionicons name="checkmark-circle" size={22} color="#FFF" />
+              </>
+            )}
           </TouchableOpacity>
-        )}
-
-        <TouchableOpacity
-          style={[
-            styles.saveButton,
-            (!formData.nickname.trim() || !formData.phone_number.trim()) &&
-              styles.saveButtonDisabled,
-          ]}
-          onPress={handleSave}
-          disabled={
-            !formData.nickname.trim() ||
-            !formData.phone_number.trim() ||
-            loading
-          }
-        >
-          {loading ? (
-            <Text style={styles.saveButtonText}>Saving...</Text>
-          ) : (
-            <>
-              <Ionicons
-                name={isEdit ? "refresh" : "save"}
-                size={20}
-                color="#FFF"
-              />
-              <Text style={styles.saveButtonText}>
-                {isEdit ? "Update Contact" : "Save Contact"}
-              </Text>
-            </>
-          )}
-        </TouchableOpacity>
-      </View>
+        </View>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#FFFFFF",
-  },
+  container: { flex: 1, backgroundColor: "#F8F9FE" },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F2F2F7",
+    paddingVertical: 15,
+    backgroundColor: "#FFF",
   },
-  backButton: {
-    padding: 4,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#000",
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 100, // Extra padding for bottom button
-  },
-  avatarPreview: {
-    alignItems: "center",
-    marginBottom: 24,
-    marginTop: 20,
-  },
+  headerTitle: { fontSize: 18, fontWeight: "800", color: "#1A1A1A" },
+  backButton: { padding: 4 },
+  scrollContent: { padding: 24 },
+  avatarSection: { alignItems: "center", marginBottom: 32 },
   largeAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    width: 100,
+    height: 100,
+    borderRadius: 50,
     backgroundColor: "#7A2CFF",
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 8,
+    shadowColor: "#7A2CFF",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.3,
+    shadowRadius: 15,
+    elevation: 10,
   },
-  largeAvatarText: {
-    fontSize: 28,
-    fontWeight: "700",
-    color: "#FFFFFF",
-  },
+  largeAvatarText: { fontSize: 36, fontWeight: "bold", color: "#FFFFFF" },
   avatarHint: {
-    fontSize: 14,
+    marginTop: 14,
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#1A1A1A",
+  },
+  card: {
+    backgroundColor: "#FFF",
+    borderRadius: 28,
+    padding: 24,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  inputGroup: { marginBottom: 24 },
+  inputLabel: {
+    fontSize: 11,
+    fontWeight: "900",
     color: "#8E8E93",
+    marginBottom: 10,
+    letterSpacing: 1.5,
   },
-  inputGroup: {
-    marginBottom: 20,
-  },
-  inputLabelRow: {
+  inputWrapper: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    marginBottom: 8,
+    backgroundColor: "#F2F2F7",
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    borderWidth: 1.5,
+    borderColor: "transparent",
   },
-  inputLabel: {
+  inputWrapperFocused: { borderColor: "#7A2CFF", backgroundColor: "#FFF" },
+  textInput: {
+    flex: 1,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
     fontSize: 16,
     fontWeight: "600",
-    color: "#000",
-  },
-  textInput: {
-    backgroundColor: "#F2F2F7",
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 16,
-    color: "#000",
-    borderWidth: 1,
-    borderColor: "#E5E5EA",
-  },
-  charCounter: {
-    fontSize: 12,
-    color: "#8E8E93",
-    textAlign: "right",
-    marginTop: 4,
-  },
-  inputHint: {
-    fontSize: 13,
-    color: "#8E8E93",
-    marginTop: 4,
+    color: "#1A1A1A",
   },
   footer: {
-    padding: 20,
-    paddingBottom: 34,
-    borderTopWidth: 1,
-    borderTopColor: "#F2F2F7",
-    backgroundColor: "#FFFFFF",
+    padding: 24,
+    backgroundColor: "#FFF",
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
   },
   saveButton: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 16,
-    borderRadius: 12,
+    paddingVertical: 20,
+    borderRadius: 22,
     backgroundColor: "#7A2CFF",
-    gap: 8,
+    gap: 12,
   },
-  saveButtonDisabled: {
-    backgroundColor: "#CCC",
+  saveButtonText: { fontSize: 17, fontWeight: "800", color: "#FFFFFF" },
+
+  // --- SKELETON STYLES ---
+  skeletonText: {
+    width: 120,
+    height: 20,
+    backgroundColor: "#E1E1E1",
+    borderRadius: 10,
   },
-  saveButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#FFFFFF",
+  skeletonAvatar: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: "#E1E1E1",
+    alignSelf: "center",
+    marginBottom: 40,
   },
-  deleteButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 16,
-    borderRadius: 12,
-    backgroundColor: "#FF3B3020",
-    gap: 8,
-    marginBottom: 12,
+  skeletonCard: {
+    height: 250,
+    backgroundColor: "#FFF",
+    borderRadius: 28,
+    padding: 24,
   },
-  deleteButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#FF3B30",
+  skeletonLine: {
+    width: 80,
+    height: 12,
+    backgroundColor: "#E1E1E1",
+    borderRadius: 6,
+    marginBottom: 15,
+  },
+  skeletonInput: {
+    width: "100%",
+    height: 50,
+    backgroundColor: "#F2F2F7",
+    borderRadius: 18,
   },
 });

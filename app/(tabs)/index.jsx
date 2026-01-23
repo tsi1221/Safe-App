@@ -203,9 +203,6 @@ export default function App() {
           {/* Toolkit Grid */}
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Safety Toolkit</Text>
-            <TouchableOpacity>
-              <Text style={styles.viewAll}>View All</Text>
-            </TouchableOpacity>
           </View>
 
           <View style={styles.featuresGrid}>

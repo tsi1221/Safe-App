@@ -1,8 +1,10 @@
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { ResizeMode, Video } from "expo-av";
+import * as FileSystem from "expo-file-system";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Dimensions,
   Easing,
@@ -27,15 +29,20 @@ export default function ViewIncidentsScreen() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedFilter, setSelectedFilter] = useState("all");
   const [modalVisible, setModalVisible] = useState(false);
   const [modalMedia, setModalMedia] = useState(null);
+  const [expandedReports, setExpandedReports] = useState({});
+  const [viewAllModalVisible, setViewAllModalVisible] = useState(false);
+  const [selectedReportMedia, setSelectedReportMedia] = useState([]);
+  const [downloading, setDownloading] = useState(false);
 
   // Animation values
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(50)).current;
   const modalScale = useRef(new Animated.Value(0.8)).current;
   const modalOpacity = useRef(new Animated.Value(0)).current;
+  const viewAllModalScale = useRef(new Animated.Value(0.8)).current;
+  const viewAllModalOpacity = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     fetchReports();
@@ -56,6 +63,13 @@ export default function ViewIncidentsScreen() {
       }),
     ]).start();
   }, []);
+
+  const toggleReportExpansion = (reportId) => {
+    setExpandedReports((prev) => ({
+      ...prev,
+      [reportId]: !prev[reportId],
+    }));
+  };
 
   const openMediaModal = (media) => {
     setModalMedia(media);
@@ -93,6 +107,45 @@ export default function ViewIncidentsScreen() {
     ]).start(() => {
       setModalVisible(false);
       setModalMedia(null);
+    });
+  };
+
+  const openViewAllModal = (mediaArray) => {
+    setSelectedReportMedia(mediaArray);
+    setViewAllModalVisible(true);
+    // Animate modal in
+    Animated.parallel([
+      Animated.timing(viewAllModalScale, {
+        toValue: 1,
+        duration: 300,
+        easing: Easing.out(Easing.back(1.2)),
+        useNativeDriver: true,
+      }),
+      Animated.timing(viewAllModalOpacity, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const closeViewAllModal = () => {
+    // Animate modal out
+    Animated.parallel([
+      Animated.timing(viewAllModalScale, {
+        toValue: 0.8,
+        duration: 250,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(viewAllModalOpacity, {
+        toValue: 0,
+        duration: 250,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      setViewAllModalVisible(false);
+      setSelectedReportMedia([]);
     });
   };
 
@@ -155,19 +208,6 @@ export default function ViewIncidentsScreen() {
     }
   };
 
-  const getStatusBadge = (status) => {
-    switch (status?.toLowerCase()) {
-      case "resolved":
-        return { color: "#34C759", bg: "#DDFFE6", label: "Resolved" };
-      case "in_progress":
-        return { color: "#007AFF", bg: "#E3F2FF", label: "In Progress" };
-      case "pending":
-        return { color: "#FF9500", bg: "#FFF4E6", label: "Pending" };
-      default:
-        return { color: PRIMARY_COLOR, bg: "#F0E6FF", label: "Submitted" };
-    }
-  };
-
   const formatTimeAgo = (dateString) => {
     const date = new Date(dateString);
     const now = new Date();
@@ -180,7 +220,41 @@ export default function ViewIncidentsScreen() {
     return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   };
 
-  const renderMedia = (media, index, totalCount) => {
+  const downloadMedia = async (media) => {
+    try {
+      setDownloading(true);
+
+      // Extract file extension from URL
+      const url = media.media_url;
+      const fileExtension = url.split(".").pop().split("?")[0];
+      const fileName = `incident_evidence_${Date.now()}.${fileExtension}`;
+
+      // Define download path
+      const downloadPath = `${FileSystem.documentDirectory}${fileName}`;
+
+      // Download file
+      const downloadResult = await FileSystem.downloadAsync(url, downloadPath);
+
+      if (downloadResult.status === 200) {
+        Alert.alert("Download Complete", `File saved to: ${downloadPath}`, [
+          { text: "OK" },
+        ]);
+      } else {
+        throw new Error("Download failed");
+      }
+    } catch (error) {
+      console.error("Download error:", error);
+      Alert.alert(
+        "Download Failed",
+        "Unable to download the file. Please try again.",
+        [{ text: "OK" }],
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const renderMedia = (media, index, totalCount, showCountBadge = true) => {
     const mediaStyle = [
       styles.mediaItem,
       index === 0 && styles.firstMediaItem,
@@ -216,7 +290,7 @@ export default function ViewIncidentsScreen() {
         onPress={() => openMediaModal(media)}
       >
         <Image source={{ uri: media.media_url }} style={styles.imageMedia} />
-        {index === 0 && totalCount > 1 && (
+        {showCountBadge && index === 0 && totalCount > 1 && (
           <View style={styles.mediaCountBadge}>
             <Text style={styles.mediaCountText}>+{totalCount - 1}</Text>
           </View>
@@ -227,8 +301,8 @@ export default function ViewIncidentsScreen() {
 
   const renderReportItem = ({ item, index }) => {
     const { icon, color: iconColor } = getReportIcon(item.report_type);
-    const status = getStatusBadge(item.status);
     const mediaCount = item.report_media?.length || 0;
+    const isExpanded = expandedReports[item.id] || false;
 
     return (
       <Animated.View
@@ -260,25 +334,21 @@ export default function ViewIncidentsScreen() {
               </Text>
             </View>
           </View>
-
-          <View style={[styles.statusBadge, { backgroundColor: status.bg }]}>
-            <View
-              style={[styles.statusDot, { backgroundColor: status.color }]}
-            />
-            <Text style={[styles.statusText, { color: status.color }]}>
-              {status.label}
-            </Text>
-          </View>
         </View>
 
-        {/* Report Content */}
+        {/* Report Content with Read More */}
         <View style={styles.contentContainer}>
-          <Text style={styles.reportText} numberOfLines={4}>
+          <Text
+            style={styles.reportText}
+            numberOfLines={isExpanded ? undefined : 4}
+          >
             {item.text_content}
           </Text>
           {item.text_content.length > 150 && (
-            <TouchableOpacity>
-              <Text style={styles.readMore}>Read more</Text>
+            <TouchableOpacity onPress={() => toggleReportExpansion(item.id)}>
+              <Text style={styles.readMore}>
+                {isExpanded ? "Read less" : "Read more"}
+              </Text>
             </TouchableOpacity>
           )}
         </View>
@@ -305,7 +375,10 @@ export default function ViewIncidentsScreen() {
                 )}
 
               {mediaCount > 3 && (
-                <TouchableOpacity style={styles.viewAllMedia}>
+                <TouchableOpacity
+                  style={styles.viewAllMedia}
+                  onPress={() => openViewAllModal(item.report_media)}
+                >
                   <View style={styles.viewAllOverlay}>
                     <Text style={styles.viewAllText}>+{mediaCount - 3}</Text>
                     <Text style={styles.viewAllSubtext}>View All</Text>
@@ -315,18 +388,13 @@ export default function ViewIncidentsScreen() {
             </ScrollView>
           </View>
         )}
-
-        {/* Action Buttons removed per UX: media opens in preview modal */}
       </Animated.View>
     );
   };
 
-  const filterOptions = [
-    { id: "all", label: "All Reports", icon: "list" },
-    { id: "emergency", label: "Emergency", icon: "alert-circle" },
-    { id: "pending", label: "Pending", icon: "clock" },
-    { id: "resolved", label: "Resolved", icon: "check-circle" },
-  ];
+  const renderViewAllMediaItem = ({ item, index }) => {
+    return renderMedia(item, index, selectedReportMedia.length, false);
+  };
 
   if (loading && !refreshing) {
     return (
@@ -358,38 +426,6 @@ export default function ViewIncidentsScreen() {
             <Ionicons name="refresh" size={24} color={PRIMARY_COLOR} />
           </TouchableOpacity>
         </View>
-
-        {/* Filter Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterContainer}
-        >
-          {filterOptions.map((filter) => (
-            <TouchableOpacity
-              key={filter.id}
-              style={[
-                styles.filterTab,
-                selectedFilter === filter.id && styles.activeFilterTab,
-              ]}
-              onPress={() => setSelectedFilter(filter.id)}
-            >
-              <Feather
-                name={filter.icon}
-                size={16}
-                color={selectedFilter === filter.id ? "#FFF" : PRIMARY_COLOR}
-              />
-              <Text
-                style={[
-                  styles.filterText,
-                  selectedFilter === filter.id && styles.activeFilterText,
-                ]}
-              >
-                {filter.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
       </View>
 
       {/* Reports List */}
@@ -420,28 +456,6 @@ export default function ViewIncidentsScreen() {
               </Text>
             </View>
           </Animated.View>
-        }
-        ListHeaderComponent={
-          <View style={styles.statsCard}>
-            <View style={styles.statItem}>
-              <Text style={styles.statNumber}>{reports.length}</Text>
-              <Text style={styles.statLabel}>Total Reports</Text>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statItem}>
-              <Text style={styles.statNumber}>
-                {reports.filter((r) => r.status === "resolved").length}
-              </Text>
-              <Text style={styles.statLabel}>Resolved</Text>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statItem}>
-              <Text style={styles.statNumber}>
-                {reports.filter((r) => r.report_type === "emergency").length}
-              </Text>
-              <Text style={styles.statLabel}>Emergencies</Text>
-            </View>
-          </View>
         }
       />
 
@@ -505,16 +519,77 @@ export default function ViewIncidentsScreen() {
                   {modalMedia?.media_type === "VIDEO" ? "Video" : "Photo"}
                 </Text>
                 <View style={styles.modalActions}>
-                  <TouchableOpacity style={styles.modalActionButton}>
-                    <Feather name="download" size={20} color="#FFF" />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.modalActionButton}>
-                    <Feather name="share-2" size={20} color="#FFF" />
+                  <TouchableOpacity
+                    style={styles.modalActionButton}
+                    onPress={() => downloadMedia(modalMedia)}
+                    disabled={downloading}
+                  >
+                    {downloading ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Feather name="download" size={20} color="#FFF" />
+                    )}
                   </TouchableOpacity>
                 </View>
               </View>
             </Animated.View>
           </TouchableOpacity>
+        </Animated.View>
+      </Modal>
+
+      {/* View All Evidence Modal */}
+      <Modal
+        visible={viewAllModalVisible}
+        transparent={true}
+        animationType="none"
+        onRequestClose={closeViewAllModal}
+      >
+        <Animated.View
+          style={[
+            styles.modalOverlay,
+            {
+              opacity: viewAllModalOpacity,
+            },
+          ]}
+        >
+          <View style={styles.modalBackdrop}>
+            <Animated.View
+              style={[
+                styles.viewAllModalContainer,
+                {
+                  transform: [{ scale: viewAllModalScale }],
+                },
+              ]}
+            >
+              <View style={styles.viewAllModalHeader}>
+                <Text style={styles.viewAllModalTitle}>
+                  All Evidence ({selectedReportMedia.length} files)
+                </Text>
+                <TouchableOpacity
+                  style={styles.modalCloseButton}
+                  onPress={closeViewAllModal}
+                >
+                  <Ionicons name="close" size={28} color="#FFF" />
+                </TouchableOpacity>
+              </View>
+
+              <FlatList
+                data={selectedReportMedia}
+                keyExtractor={(item) => item.id.toString()}
+                renderItem={renderViewAllMediaItem}
+                numColumns={2}
+                contentContainerStyle={styles.viewAllGrid}
+                showsVerticalScrollIndicator={false}
+                columnWrapperStyle={styles.viewAllColumnWrapper}
+              />
+
+              <View style={styles.viewAllModalFooter}>
+                <Text style={styles.viewAllModalSubtitle}>
+                  Tap on any file to preview
+                </Text>
+              </View>
+            </Animated.View>
+          </View>
         </Animated.View>
       </Modal>
     </View>
@@ -593,69 +668,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  filterContainer: {
-    paddingVertical: 8,
-  },
-  filterTab: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 20,
-    backgroundColor: "#F8F9FF",
-    marginRight: 10,
-    borderWidth: 1.5,
-    borderColor: "transparent",
-  },
-  activeFilterTab: {
-    backgroundColor: PRIMARY_COLOR,
-    borderColor: PRIMARY_COLOR,
-  },
-  filterText: {
-    marginLeft: 6,
-    fontSize: 13,
-    fontWeight: "600",
-    color: PRIMARY_COLOR,
-  },
-  activeFilterText: {
-    color: "#FFF",
-  },
   listContent: {
     paddingHorizontal: 20,
     paddingTop: 20,
     paddingBottom: 100,
-  },
-  statsCard: {
-    flexDirection: "row",
-    backgroundColor: "#FFF",
-    borderRadius: 20,
-    padding: 20,
-    marginBottom: 20,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    elevation: 4,
-  },
-  statItem: {
-    flex: 1,
-    alignItems: "center",
-  },
-  statNumber: {
-    fontSize: 28,
-    fontWeight: "800",
-    color: PRIMARY_COLOR,
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#8E8E93",
-    fontWeight: "600",
-    marginTop: 4,
-  },
-  statDivider: {
-    width: 1,
-    backgroundColor: "#F2F2F7",
-    marginHorizontal: 10,
   },
   card: {
     backgroundColor: "#FFF",
@@ -702,25 +718,8 @@ const styles = StyleSheet.create({
     color: "#8E8E93",
     fontWeight: "500",
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 12,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginRight: 6,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
   contentContainer: {
-    marginBottom: 16,
+    marginBottom: 20,
   },
   reportText: {
     fontSize: 15,
@@ -818,39 +817,6 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     marginTop: 4,
   },
-  actionBar: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingTop: 16,
-    borderTopWidth: 1,
-    borderTopColor: "#F2F2F7",
-  },
-  actionButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: "#F8F9FF",
-  },
-  actionButtonText: {
-    marginLeft: 6,
-    fontSize: 14,
-    fontWeight: "600",
-    color: PRIMARY_COLOR,
-  },
-  primaryAction: {
-    backgroundColor: PRIMARY_COLOR,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  primaryActionText: {
-    marginLeft: 6,
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#FFF",
-  },
   emptyContainer: {
     marginTop: 60,
     alignItems: "center",
@@ -880,25 +846,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 22,
     marginBottom: 24,
-  },
-  emptyButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: PRIMARY_COLOR,
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderRadius: 16,
-    gap: 10,
-    shadowColor: PRIMARY_COLOR,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  emptyButtonText: {
-    color: "#FFF",
-    fontSize: 16,
-    fontWeight: "600",
   },
   // Modal Styles
   modalOverlay: {
@@ -978,5 +925,57 @@ const styles = StyleSheet.create({
     backgroundColor: PRIMARY_COLOR,
     justifyContent: "center",
     alignItems: "center",
+  },
+  // View All Modal Styles
+  viewAllModalContainer: {
+    width: SCREEN_WIDTH * 0.95,
+    height: SCREEN_HEIGHT * 0.85,
+    backgroundColor: "#000",
+    borderRadius: 24,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+    shadowColor: PRIMARY_COLOR,
+    shadowOffset: { width: 0, height: 20 },
+    shadowOpacity: 0.5,
+    shadowRadius: 30,
+    elevation: 20,
+  },
+  viewAllModalHeader: {
+    padding: 20,
+    backgroundColor: "rgba(0,0,0,0.3)",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  viewAllModalTitle: {
+    color: "#FFF",
+    fontSize: 18,
+    fontWeight: "700",
+    flex: 1,
+    marginRight: 20,
+  },
+  viewAllGrid: {
+    padding: 20,
+    paddingBottom: 80,
+  },
+  viewAllColumnWrapper: {
+    justifyContent: "space-between",
+    marginBottom: 12,
+  },
+  viewAllModalFooter: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    padding: 20,
+    backgroundColor: "rgba(0,0,0,0.7)",
+    alignItems: "center",
+  },
+  viewAllModalSubtitle: {
+    color: "#FFF",
+    fontSize: 14,
+    fontWeight: "500",
+    opacity: 0.8,
   },
 });
