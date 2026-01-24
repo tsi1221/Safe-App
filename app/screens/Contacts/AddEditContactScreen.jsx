@@ -13,7 +13,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { supabase } from "../../supa/supabase-client";
@@ -169,7 +169,6 @@ export default function AddEditContactScreen() {
         style={{ flex: 1 }}
       >
         <View style={styles.header}>
-         
           <Text style={styles.headerTitle}>
             {isEdit ? "Update Contact" : "New Contact"}
           </Text>
@@ -276,6 +275,7 @@ export default function AddEditContactScreen() {
             )}
           </TouchableOpacity>
         </View>
+        <View style={{ paddingTop: 120 }}></View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -353,7 +353,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     padding: 24,
-    backgroundColor: "#FFF",
+    
     borderTopLeftRadius: 32,
     borderTopRightRadius: 32,
   },

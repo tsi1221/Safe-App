@@ -247,12 +247,9 @@ export default function ReportIncidentScreen() {
                 </View>
               ))}
             </ScrollView>
+          
           </View>
-        </View>
-      </ScrollView>
-
-      <View style={styles.footer}>
-        <TouchableOpacity
+          <TouchableOpacity
           style={[styles.submitButton, loading && styles.disabledButton]}
           onPress={handleSubmit}
           disabled={loading}
@@ -263,9 +260,14 @@ export default function ReportIncidentScreen() {
             <Text style={styles.submitButtonText}>Submit Report</Text>
           )}
         </TouchableOpacity>
+        </View>
+        
+      </ScrollView>
 
-        <View style={{ paddingBottom: 40 }} />
+      <View style={styles.footer}>
+        
       </View>
+    
     </KeyboardAvoidingView>
   );
 }

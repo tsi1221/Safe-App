@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
+import * as Location from "expo-location";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -19,7 +20,6 @@ import {
   View,
 } from "react-native";
 import { supabase } from "../supa/supabase-client";
-
 const { width, height } = Dimensions.get("window");
 
 // Refined Professional Palette
@@ -71,6 +71,39 @@ export default function App() {
       mounted = false;
     };
   }, []);
+  const getUserLocation = async () => {
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== "granted") {
+      throw new Error("Location permission denied");
+    }
+
+    const location = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.High,
+    });
+
+    return {
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
+    };
+  };
+
+  const calculateDistance = (lat1, lon1, lat2, lon2) => {
+    const toRad = (value) => (value * Math.PI) / 180;
+    const R = 6371; // km
+
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  };
 
   const openServiceModal = async (serviceType) => {
     setSelectedService(serviceType);
@@ -92,12 +125,32 @@ export default function App() {
     ]).start();
 
     try {
-      const { data } = await supabase
+      // 1️⃣ Get user location
+      const userLocation = await getUserLocation();
+
+      // 2️⃣ Fetch services by type
+      const { data, error } = await supabase
         .from("emergency_service")
         .select("*")
-        .eq("service_type", serviceType)
-        .order("location", { ascending: true });
-      if (data) setEmergencyServices(data);
+        .eq("service_type", serviceType);
+
+      if (error) throw error;
+
+      // 3️⃣ Calculate distance + filter
+      const nearbyServices = data
+        .map((service) => ({
+          ...service,
+          distance: calculateDistance(
+            userLocation.latitude,
+            userLocation.longitude,
+            service.latitude,
+            service.longitude,
+          ),
+        }))
+        .filter((service) => service.distance <= 25) // 5km radius
+        .sort((a, b) => a.distance - b.distance);
+
+      setEmergencyServices(nearbyServices);
     } catch (e) {
       console.warn("Failed loading services", e);
     } finally {
@@ -304,7 +357,7 @@ export default function App() {
                     </View>
                     <View style={styles.serviceInfo}>
                       <Text style={styles.serviceLocation}>
-                        {item.location}
+                        {item.service_name}
                       </Text>
                       <Text style={styles.servicePhone}>
                         {item.phone_number}

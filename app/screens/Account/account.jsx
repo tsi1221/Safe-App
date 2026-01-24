@@ -290,7 +290,7 @@ const Account = () => {
       // 8. Success
       showAlert(
         "Account Created Successfully!",
-        `Welcome to Tila, ${username}!\n\nYour account has been created.\n\nUsername: ${username}\nPhone: ${formattedPhone}\nEmail: ${email}\n\nPlease check your email to verify your account.`,
+        `Welcome to Tila, ${username}`,
         "success",
       );
 
@@ -654,14 +654,14 @@ const styles = StyleSheet.create({
   circle2: {
     width: 200,
     height: 200,
-   backgroundColor: "#440da3ff",
+    backgroundColor: "#440da3ff",
     bottom: "30%",
     left: -50,
   },
   circle3: {
     width: 150,
     height: 150,
-      backgroundColor: "#7A2CFF",
+    backgroundColor: "#7A2CFF",
     bottom: 100,
     right: -30,
   },

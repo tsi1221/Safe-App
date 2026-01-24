@@ -518,19 +518,7 @@ export default function ViewIncidentsScreen() {
                 <Text style={styles.modalTypeText}>
                   {modalMedia?.media_type === "VIDEO" ? "Video" : "Photo"}
                 </Text>
-                <View style={styles.modalActions}>
-                  <TouchableOpacity
-                    style={styles.modalActionButton}
-                    onPress={() => downloadMedia(modalMedia)}
-                    disabled={downloading}
-                  >
-                    {downloading ? (
-                      <ActivityIndicator size="small" color="#FFF" />
-                    ) : (
-                      <Feather name="download" size={20} color="#FFF" />
-                    )}
-                  </TouchableOpacity>
-                </View>
+               
               </View>
             </Animated.View>
           </TouchableOpacity>

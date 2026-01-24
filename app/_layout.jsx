@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import {
   Appearance,
@@ -8,12 +8,13 @@ import {
   StatusBar,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { supabase } from "./supa/supabase-client"; // Ensure this path is correct
 
 const COLORS = {
-  primary: "A729E3",
+  primary: "#4a1861ff", // Fixed: Added #
   darkBg: "#0F172A",
   lightBg: "#F8FAFC",
-  darkSurface: "#1E293B",
+  darkSurface: "#2a1e3bff",
   lightSurface: "#FFFFFF",
   textDark: "#F8FAFC",
   textLight: "#0F172A",
@@ -22,7 +23,6 @@ const COLORS = {
 global.setAppTheme = async (newTheme) => {
   try {
     await AsyncStorage.setItem("theme", newTheme);
-
     DeviceEventEmitter.emit("THEME_CHANGED", newTheme);
   } catch (error) {
     console.error("Failed to save theme", error);
@@ -31,31 +31,45 @@ global.setAppTheme = async (newTheme) => {
 
 export default function RootLayout() {
   const [theme, setTheme] = useState("light");
+  const router = useRouter();
 
   useEffect(() => {
+    // 1. Theme Logic
     const loadTheme = async () => {
       try {
         const saved = await AsyncStorage.getItem("theme");
         const system = Appearance.getColorScheme() || "light";
-        const finalTheme = saved || system;
-        setTheme(finalTheme);
+        setTheme(saved || system);
       } catch (e) {
         setTheme("light");
       }
     };
     loadTheme();
 
-    const listener = DeviceEventEmitter.addListener(
+    const themeListener = DeviceEventEmitter.addListener(
       "THEME_CHANGED",
-      (newTheme) => {
-        setTheme(newTheme);
+      (newTheme) => setTheme(newTheme),
+    );
+
+    // 2. Forgot Password / Auth Recovery Logic
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (event, session) => {
+        if (event === "PASSWORD_RECOVERY") {
+          // Ensure this route matches your file structure exactly
+          router.push("screens/Login/reset-password");
+        }
       },
     );
 
-    return () => listener.remove();
+    // Clean up both listeners
+    return () => {
+      themeListener.remove();
+      if (authListener) authListener.subscription.unsubscribe();
+    };
   }, []);
 
-  const isDark = false;
+  // Set isDark based on the actual theme state
+  const isDark = theme === "dark";
 
   useEffect(() => {
     StatusBar.setBarStyle(isDark ? "light-content" : "dark-content", true);
@@ -75,7 +89,6 @@ export default function RootLayout() {
         }}
         edges={["top", "left", "right"]}
       >
-        {/* Controlled by useEffect above */}
         <StatusBar
           barStyle={isDark ? "light-content" : "dark-content"}
           backgroundColor="transparent"
@@ -112,6 +125,12 @@ export default function RootLayout() {
             options={{ headerShown: false }}
           />
 
+          {/* New Reset Password Screen */}
+          <Stack.Screen
+            name="screens/Login/reset-password"
+            options={{ title: "Reset Password", headerLeft: () => null }}
+          />
+
           <Stack.Screen
             name="screens/Contacts/contacts"
             options={{ title: "Emergency Contacts" }}
@@ -136,26 +155,13 @@ export default function RootLayout() {
             name="screens/ReportIncident/reportIncident"
             options={{ title: "Report Incident" }}
           />
-
-          <Stack.Screen
-            name="screens/Exams/exams"
-            options={{ title: "Exams" }}
-          />
-          <Stack.Screen
-            name="screens/Questions/Exam"
-            options={{ title: "Exam" }}
-          />
-          <Stack.Screen
-            name="screens/Questions/Exercise"
-            options={{ title: "Practice" }}
-          />
-          <Stack.Screen
-            name="privacy/index"
-            options={{ title: "Privacy Policy" }}
-          />
           <Stack.Screen
             name="screens/Settings/settings"
             options={{ title: "Settings" }}
+          />
+          <Stack.Screen
+            name="screens/Login/ForgotPassword"
+            options={{ title: "Forgot Password" }}
           />
         </Stack>
       </SafeAreaView>

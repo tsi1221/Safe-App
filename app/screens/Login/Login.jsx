@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   Animated,
   Dimensions,
-  Image,
   Keyboard,
   Linking,
   Modal,
@@ -290,13 +289,14 @@ const Login = () => {
               </TouchableOpacity>
             </View>
 
-            {/* FORGOT PASSWORD */}
-            <TouchableOpacity
-              style={styles.forgotContainer}
-              onPress={() => router.push("../Auth/ForgotPassword")}
-            >
-              <Text style={styles.forgotText}>Forgot Password?</Text>
-            </TouchableOpacity>
+            <View style={styles.passwordActions}>
+              <TouchableOpacity
+                style={styles.forgotContainer}
+                onPress={() => router.push("./ForgotPassword")}
+              >
+                <Text style={styles.forgotText}>Forgot Password?</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* LOGIN BUTTON */}
@@ -314,29 +314,6 @@ const Login = () => {
                 <Ionicons name="arrow-forward" size={22} color={THEME.white} />
               </>
             )}
-          </TouchableOpacity>
-
-          {/* DIVIDER */}
-          <View style={styles.divider}>
-            <View style={styles.dividerLine} />
-            <Text style={styles.dividerText}>or continue with</Text>
-            <View style={styles.dividerLine} />
-          </View>
-
-          {/* GOOGLE LOGIN BUTTON */}
-          <TouchableOpacity
-            style={styles.googleButton}
-            onPress={handleGoogleLogin}
-            disabled={loading}
-            activeOpacity={0.9}
-          >
-            <Image
-              source={{
-                uri: "https://cdn-icons-png.flaticon.com/512/2991/2991148.png",
-              }}
-              style={styles.googleIcon}
-            />
-            <Text style={styles.googleButtonText}>Sign in with Google</Text>
           </TouchableOpacity>
 
           {/* SIGN UP LINK */}

@@ -326,8 +326,6 @@ export default function SettingsScreen() {
                     </Text>
                   </View>
                 )}
-               
-               
               </TouchableOpacity>
 
               <View style={styles.profileInfo}>
@@ -493,7 +491,6 @@ export default function SettingsScreen() {
                       </Text>
                     </View>
                   )}
-                 
                 </TouchableOpacity>
                 <Text style={styles.avatarHint}>
                   Tap to change profile picture
@@ -617,6 +614,7 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
           </View>
+          <View style={{paddingTop:120}}></View>
         </View>
       </Modal>
     </View>
